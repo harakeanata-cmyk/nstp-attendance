@@ -137,9 +137,6 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const sectionB = (await admin.request("/api/sections", {
     method: "POST", body: { name: "Section B" }
   })).data;
-  const signupOptions = await createClient(baseUrl).request("/api/signup-options");
-  assert.equal(signupOptions.status, 200, signupOptions.data.error);
-  assert.deepEqual(signupOptions.data.sections.map((section) => section.name), ["Section A", "Section B"]);
   const signupClient = createClient(baseUrl);
   const signup = await signupClient.request("/api/signup", {
     method: "POST",
@@ -150,7 +147,6 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
       lastName: "O'Neil",
       suffix: "Jr.",
       password: "StudentPass123!",
-      sectionId: sectionB.id,
       role: "admin"
     }
   });
@@ -159,15 +155,15 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(signupSession.status, 200, signupSession.data.error);
   assert.equal(signupSession.data.user.role, "student");
   assert.equal(signupSession.data.user.fullName, "Kari-an M. O'Neil Jr.");
-  assert.equal(signupSession.data.user.sectionId, sectionB.id);
+  assert.equal(signupSession.data.user.sectionId, null);
+  signupClient.setCsrfToken(signupSession.data.csrfToken);
   const duplicateSignup = await createClient(baseUrl).request("/api/signup", {
     method: "POST",
     body: {
       idNumber: "STUDENT.SIGNUP",
       firstName: "Another",
       lastName: "Student",
-      password: "StudentPass123!",
-      sectionId: sectionB.id
+      password: "StudentPass123!"
     }
   });
   assert.equal(duplicateSignup.status, 409);
@@ -398,6 +394,11 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const facilitatorClient = createClient(baseUrl);
   const facilitatorSession = await signIn(facilitatorClient, "test.facilitator", "Facilitator123!");
   assert.equal(facilitatorSession.sectionId, sectionA.id);
+  const unassignedSignups = await facilitatorClient.request("/api/unassigned-students");
+  assert.equal(unassignedSignups.status, 200, unassignedSignups.data.error);
+  assert.ok(unassignedSignups.data.students.some((user) => user.username === "student.signup"));
+  const adminUnassignedSignups = await admin.request("/api/unassigned-students");
+  assert.equal(adminUnassignedSignups.status, 403);
   const facilitatorRoster = await facilitatorClient.request("/api/users");
   assert.deepEqual(facilitatorRoster.data.map((user) => user.username), ["test.studenta"]);
 
@@ -584,11 +585,22 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).absences, 1);
   assert.equal(studentSession.role, "student");
   assert.equal(studentB.role, "student");
+  const assignedSignup = await facilitatorClient.request(
+    `/api/unassigned-students/${signupSession.data.user.id}/section`,
+    { method: "PATCH", body: { sectionId: sectionB.id } }
+  );
+  assert.equal(assignedSignup.status, 200, assignedSignup.data.error);
+  const signupSessionAfterAssignment = await signupClient.request("/api/me");
+  assert.equal(signupSessionAfterAssignment.data.user.sectionId, sectionA.id);
+  assert.equal(signupSessionAfterAssignment.data.user.sectionName, "Section A");
+  const unassignedSignupsAfterAssignment = await facilitatorClient.request("/api/unassigned-students");
+  assert.ok(!unassignedSignupsAfterAssignment.data.students.some((user) => user.username === "student.signup"));
   for (const [role, client] of [
     ["admin", admin],
     ["facilitator", facilitatorClient],
     ["student", studentClient],
-    ["new student account", createdStudentClient]
+    ["new student account", createdStudentClient],
+    ["self-registered student", signupClient]
   ]) {
     const logout = await client.request("/api/logout", { method: "POST" });
     assert.equal(logout.status, 200, `${role}: ${logout.data.error}`);

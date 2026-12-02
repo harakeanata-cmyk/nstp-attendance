@@ -299,14 +299,14 @@ function renderLogin() {
   }));
 }
 
-async function renderSignup() {
+function renderSignup() {
   appRoot.innerHTML = `
     <section class="auth-wrap signin-wrap">
       <div class="auth-card signup-card">
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">Student registration</div>
         <h1>Create your account</h1>
-        <p>Sign up as a student. Your student ID will be your username. Hyphens and other punctuation in names are supported.</p>
+        <p>Sign up as a student. Your student ID will be your username, and a facilitator will assign your section. Hyphens and other punctuation in names are supported.</p>
         <form id="signup-form">
           <div class="field-row">
             <label class="field">First name<input name="firstName" required maxlength="80" autocomplete="given-name"></label>
@@ -314,19 +314,24 @@ async function renderSignup() {
           </div>
           <div class="field-row">
             <label class="field">Last name<input name="lastName" required maxlength="80" autocomplete="family-name"></label>
-            <label class="field">Suffix (optional)<input name="suffix" maxlength="20" autocomplete="honorific-suffix"></label>
+            <label class="field">Suffix (optional)
+              <select id="signup-suffix-choice" name="suffixChoice">
+                <option value="">None</option>
+                <option value="Jr.">Jr.</option>
+                <option value="Sr.">Sr.</option>
+                <option value="Other">Other</option>
+              </select>
+            </label>
           </div>
           <div class="field-row">
             <label class="field">Student ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="username"></label>
-            <label class="field">Section<select id="signup-section" name="sectionId" required><option value="">Loading sections…</option></select></label>
-          </div>
-          <div class="field-row">
             <label class="field">Password<input id="signup-password" name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-            <label class="field">Confirm password<input name="confirmPassword" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
           </div>
-          <p class="subtle">Use at least 10 characters for your password. New accounts are active immediately.</p>
+          <label class="field" id="signup-other-suffix-field" hidden>Other suffix<input id="signup-other-suffix" name="otherSuffix" maxlength="20" autocomplete="honorific-suffix"></label>
+          <label class="field">Confirm password<input name="confirmPassword" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
+          <p class="subtle">Use at least 10 characters for your password. Your account is active immediately; a facilitator will assign your section.</p>
           <div id="signup-error" class="form-error" role="alert"></div>
-          <button class="btn btn-primary btn-block" id="signup-submit" type="submit" disabled>Create student account</button>
+          <button class="btn btn-primary btn-block" id="signup-submit" type="submit">Create student account</button>
         </form>
         <div class="account-prompt">Already have an account? <button class="text-link" id="show-login" type="button">Sign in</button></div>
         <div class="auth-foot">For facilitator or administrator access, contact your NSTP administrator.</div>
@@ -336,7 +341,15 @@ async function renderSignup() {
   const form = document.getElementById("signup-form");
   const error = document.getElementById("signup-error");
   const submit = document.getElementById("signup-submit");
+  const suffixChoice = document.getElementById("signup-suffix-choice");
+  const otherSuffix = document.getElementById("signup-other-suffix");
+  const otherSuffixField = document.getElementById("signup-other-suffix-field");
   document.getElementById("show-login").addEventListener("click", renderLogin);
+  suffixChoice.addEventListener("change", () => {
+    otherSuffixField.hidden = suffixChoice.value !== "Other";
+    otherSuffix.required = suffixChoice.value === "Other";
+    if (!otherSuffix.required) otherSuffix.value = "";
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form));
@@ -345,7 +358,14 @@ async function renderSignup() {
       error.textContent = "The passwords do not match.";
       return;
     }
+    values.suffix = values.suffixChoice === "Other" ? values.otherSuffix : values.suffixChoice;
+    if (values.suffixChoice === "Other" && !values.suffix.trim()) {
+      error.textContent = "Enter your suffix.";
+      return;
+    }
     delete values.confirmPassword;
+    delete values.suffixChoice;
+    delete values.otherSuffix;
     submit.disabled = true;
     try {
       await request("/api/signup", { method: "POST", body: values });
@@ -358,22 +378,6 @@ async function renderSignup() {
       submit.disabled = false;
     }
   });
-
-  try {
-    const { sections } = await request("/api/signup-options");
-    const select = document.getElementById("signup-section");
-    if (!sections.length) {
-      select.innerHTML = `<option value="">No sections available</option>`;
-      error.textContent = "Student sign-up is unavailable until an administrator creates a section.";
-      return;
-    }
-    select.innerHTML = `<option value="">Choose your section</option>${sections.map((section) =>
-      `<option value="${Number(section.id)}">${escapeHtml(section.name)}</option>`
-    ).join("")}`;
-    submit.disabled = false;
-  } catch (failure) {
-    error.textContent = errorText(failure);
-  }
 }
 
 function portalNavigation() {
@@ -398,6 +402,7 @@ async function renderPortal() {
       <div class="account"><div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
     </header>
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
+    ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account is active. A facilitator will assign your section. Refresh or sign in again after assignment to see your section.</div>` : ""}
     <div class="layout">
       <aside class="sidebar"><div class="nav-label">Workspace</div><nav class="nav-list">${nav.map(([key, label]) => `<button class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"><span class="nav-icon">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
       <section id="main-content" class="main-content"></section>
@@ -953,9 +958,12 @@ async function renderScannerPermissions(main) {
 async function renderRoster(main) {
   const admin = state.user.role === "admin";
   const sectionAssigned = Boolean(state.user.sectionId);
-  const [users, sections] = await Promise.all([
+  const [users, sections, unassignedStudents] = await Promise.all([
     request("/api/users"),
-    admin ? request("/api/sections") : Promise.resolve([])
+    admin ? request("/api/sections") : Promise.resolve([]),
+    state.user.role === "facilitator" && sectionAssigned
+      ? request("/api/unassigned-students").then((data) => data.students)
+      : Promise.resolve([])
   ]);
   const facilitators = admin ? users.filter((user) => user.role === "facilitator") : [];
   const canViewCodes = admin || state.user.role === "facilitator";
@@ -1008,6 +1016,11 @@ async function renderRoster(main) {
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
   </tr>`).join("");
+  const unassignedRows = unassignedStudents.map((student) => `<tr>
+    <td class="person">${escapeHtml(student.full_name)}</td>
+    <td>${escapeHtml(student.username)}</td>
+    <td><button class="btn btn-primary btn-small" data-assign-signup="${Number(student.id)}" aria-label="Assign ${escapeHtml(student.full_name)} to my section">Assign to my section</button></td>
+  </tr>`).join("");
   const facilitatorRows = facilitators.map((facilitator) => `<tr>
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
     <td>${escapeHtml(facilitator.username)}</td>
@@ -1018,12 +1031,22 @@ async function renderRoster(main) {
   const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Choose the section each facilitator will teach.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
       ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
     </section>` : "";
+  const unassignedPanel = !admin ? `<section class="panel">
+      <div class="panel-head"><div><h2>Unassigned sign-ups</h2><p>Assign each student to ${escapeHtml(state.user.sectionName || "your section")}.</p></div><span class="badge">${unassignedStudents.length} waiting</span></div>
+      ${!sectionAssigned
+        ? `<div class="empty">Ask an admin to assign your facilitator account to a section before assigning students.</div>`
+        : unassignedStudents.length
+          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Student ID number</th><th>Action</th></tr></thead><tbody>${unassignedRows}</tbody></table></div>`
+          : `<div class="empty">No new student sign-ups are waiting for section assignment.</div>`}
+      <div id="unassigned-signups-error" class="form-error" role="alert"></div>
+    </section>` : "";
   const headers = `<th>Name</th><th>${admin ? "ID number / username" : "Student ID number"}</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
     <section class="panel"><div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Facilitators and students can view attendance; students can submit assignments." : "Students can view attendance and submit assignments."}</p></div></div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
+    ${unassignedPanel}
     <section class="panel"><div class="panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p>${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div></div>
       ${users.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${accountRows}</tbody></table></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
     </section><div id="qr-modal-root"></div>`;
@@ -1052,6 +1075,21 @@ async function renderRoster(main) {
       await renderRoster(main);
     } catch (error) {
       form.querySelector(".form-error").textContent = errorText(error);
+    }
+  }));
+  document.querySelectorAll("[data-assign-signup]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    const error = document.getElementById("unassigned-signups-error");
+    error.textContent = "";
+    try {
+      await request(`/api/unassigned-students/${encodeURIComponent(button.dataset.assignSignup)}/section`, {
+        method: "PATCH",
+        body: {}
+      });
+      await renderRoster(main);
+    } catch (failure) {
+      error.textContent = errorText(failure);
+      button.disabled = false;
     }
   }));
   document.getElementById("user-form")?.addEventListener("submit", async (event) => {

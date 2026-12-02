@@ -319,14 +319,10 @@ app.post("/api/signup", (req, res) => {
   const username = body.idNumber;
   const password = body.password;
   const fullName = fullNameFromParts(body);
-  const sectionId = Number(body.sectionId);
   if (!validUsername(username) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
     return res.status(400).json({
       error: "Enter a valid student ID, first and last names, and a password of at least 10 characters. Middle initial and suffix are optional."
     });
-  }
-  if (!Number.isInteger(sectionId) || !db.prepare("SELECT 1 FROM sections WHERE id = ?").get(sectionId)) {
-    return res.status(400).json({ error: "Choose an available section." });
   }
   if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())) {
     return res.status(409).json({ error: "That student ID is already in use." });
@@ -335,8 +331,8 @@ app.post("/api/signup", (req, res) => {
   try {
     const result = db.prepare(`
       INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
-      VALUES (?, ?, ?, 'student', ?, ?, ?)
-    `).run(username.trim(), fullName.trim(), hashPassword(password), sectionId, qrToken, databaseTimestamp());
+      VALUES (?, ?, ?, 'student', NULL, ?, ?)
+    `).run(username.trim(), fullName.trim(), hashPassword(password), qrToken, databaseTimestamp());
     createSession(req, res, Number(result.lastInsertRowid));
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
@@ -501,10 +497,38 @@ app.get("/api/sections", requireAuth, (req, res) => {
   `).all());
 });
 
-app.get("/api/signup-options", (req, res) => {
-  res.json({
-    sections: db.prepare("SELECT id, name FROM sections ORDER BY name COLLATE NOCASE").all()
-  });
+app.get("/api/unassigned-students", requireAuth, (req, res) => {
+  if (req.user.role !== "facilitator") {
+    return res.status(403).json({ error: "Facilitator access is required." });
+  }
+  if (!req.user.sectionId) {
+    return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  }
+  const students = db.prepare(`
+    SELECT id, username, full_name, created_at FROM users
+    WHERE role = 'student' AND section_id IS NULL
+    ORDER BY created_at, full_name COLLATE NOCASE
+  `).all();
+  res.json({ students });
+});
+
+app.patch("/api/unassigned-students/:id/section", requireAuth, (req, res) => {
+  if (req.user.role !== "facilitator") {
+    return res.status(403).json({ error: "Facilitator access is required." });
+  }
+  if (!req.user.sectionId) {
+    return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  }
+  const studentId = Number(req.params.id);
+  if (!Number.isInteger(studentId)) return res.status(400).json({ error: "Choose a valid student signup." });
+  const result = db.prepare(`
+    UPDATE users SET section_id = ?
+    WHERE id = ? AND role = 'student' AND section_id IS NULL
+  `).run(req.user.sectionId, studentId);
+  if (!result.changes) {
+    return res.status(409).json({ error: "That signup is no longer waiting for section assignment." });
+  }
+  res.json({ ok: true });
 });
 
 app.post("/api/sections", requireAdmin, (req, res) => {

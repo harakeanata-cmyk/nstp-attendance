@@ -44,6 +44,7 @@ button { cursor: pointer; }
 .demo-buttons { display: grid; gap: 8px; }
 .demo-buttons button:disabled { cursor: wait; opacity: .7; }
 .demo-banner { padding: 10px 24px; color: #74500b; background: #fff3d4; text-align: center; font-size: 11px; font-weight: 600; }
+.section-assignment-banner { padding: 10px 24px; color: var(--green-dark); background: var(--green-light); text-align: center; font-size: 12px; font-weight: 600; line-height: 1.5; }
 .topbar { position: sticky; z-index: 4; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 72px; padding: 0 max(calc((100vw - 1200px) / 2), 28px); border-bottom: 1px solid var(--line); background: #ffffffed; backdrop-filter: blur(12px); }
 .brand { display: flex; align-items: center; gap: 12px; min-width: 220px; }
 .brand-logo { display: block; width: 48px; height: 48px; flex: none; border-radius: 50%; object-fit: contain; background: white; }

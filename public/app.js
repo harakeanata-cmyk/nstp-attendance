@@ -250,7 +250,7 @@ function renderLogin() {
   appRoot.innerHTML = `
     <section class="auth-wrap">
       <div class="auth-card">
-        <div class="brand-mark">NSTP</div>
+        <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">Saturday attendance</div>
         <h1>Welcome back</h1>
         <p>Sign in to view attendance, manage your class, or submit a reflection.</p>

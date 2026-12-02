@@ -26,6 +26,7 @@ button { cursor: pointer; }
 .auth-wrap { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(ellipse at 70% 10%, #e6f0e9, transparent 38%), var(--canvas); }
 .auth-card { width: min(100%, 430px); padding: 38px; border: 1px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 20px 60px #1937290d; }
 .brand-mark { display: grid; width: 48px; height: 48px; place-items: center; border-radius: 15px; color: white; background: var(--green); font-size: 15px; font-weight: 800; letter-spacing: .06em; }
+.signin-logo { display: block; width: 88px; height: 88px; border-radius: 50%; object-fit: contain; background: white; }
 .auth-card h1 { margin: 24px 0 8px; font: 800 29px/1.15 "Segoe UI", Arial, sans-serif; letter-spacing: -.04em; }
 .auth-card p, .subtle { color: var(--muted); line-height: 1.55; }
 .auth-card form { margin-top: 26px; }

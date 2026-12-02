@@ -106,6 +106,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .empty { padding: 30px 16px; color: var(--muted); text-align: center; font-size: 12px; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .date-input { width: auto; min-width: 145px; }
+.attendance-date-filter-control { display: grid; gap: 5px; color: var(--green-dark); }
+.attendance-date-filter-control span { font-size: 10px; font-weight: 700; }
+.date-input.attendance-date-filter { min-width: 168px; border-color: #b7cfbf; color: var(--green-dark); background: var(--green-light); font-weight: 600; accent-color: var(--green); transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
+.date-input.attendance-date-filter:hover { border-color: #5c9474; background: #f3faf5; }
+.date-input.attendance-date-filter:focus { border-color: var(--green); background: white; box-shadow: 0 0 0 3px #245c4320; }
+.date-input.attendance-date-filter::-webkit-calendar-picker-indicator { cursor: pointer; }
 .assignment-list { display: grid; gap: 12px; }
 .assignment-card { padding: 17px; }
 .assignment-top { display: flex; justify-content: space-between; gap: 16px; }

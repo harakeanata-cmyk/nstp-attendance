@@ -119,16 +119,27 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const appPage = await fetch(baseUrl);
   assert.match(appPage.headers.get("cache-control") || "", /\bno-store\b/);
   const admin = createClient(baseUrl);
+  const disabledSignup = await createClient(baseUrl).request("/api/signup", {
+    method: "POST",
+    body: { email: "student@nstp.edu", firstName: "Student", lastName: "Example", password: "StudentPass123!" }
+  });
+  assert.equal(disabledSignup.status, 401);
+  const invalidSetup = await createClient(baseUrl).request("/api/setup", {
+    method: "POST",
+    body: { email: "not-an-email", firstName: "Test", lastName: "Admin", password: "AdminPass123!" }
+  });
+  assert.equal(invalidSetup.status, 400);
   const setup = await admin.request("/api/setup", {
     method: "POST",
-    body: { idNumber: "test.admin", firstName: "Test", lastName: "Admin", password: "AdminPass123!" }
+    body: { email: "ADMIN@NSTP.EDU", firstName: "Test", lastName: "Admin", password: "AdminPass123!" }
   });
   assert.equal(setup.status, 200, setup.data.error);
   const adminSession = await admin.request("/api/me");
   assert.equal(adminSession.data.user.fullName, "Test Admin");
+  assert.equal(adminSession.data.user.username, "admin@nstp.edu");
   admin.setCsrfToken(adminSession.data.csrfToken);
   const setupLogin = createClient(baseUrl);
-  const setupAdmin = await signIn(setupLogin, "test.admin", "AdminPass123!");
+  const setupAdmin = await signIn(setupLogin, "ADMIN@NSTP.EDU", "AdminPass123!");
   assert.equal(setupAdmin.role, "admin");
 
   const sectionA = (await admin.request("/api/sections", {
@@ -137,41 +148,43 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const sectionB = (await admin.request("/api/sections", {
     method: "POST", body: { name: "Section B" }
   })).data;
-  const signupClient = createClient(baseUrl);
-  const signup = await signupClient.request("/api/signup", {
+  const institutionalStudent = await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "student.signup",
+      email: "Kari-an.Student@NSTP.EDU",
       firstName: "Kari-an",
       middleName: "M.",
       lastName: "O'Neil",
       suffix: "Jr.",
       password: "StudentPass123!",
-      role: "admin"
+      role: "student",
+      sectionId: sectionB.id
     }
   });
-  assert.equal(signup.status, 201, signup.data.error);
-  const signupSession = await signupClient.request("/api/me");
-  assert.equal(signupSession.status, 200, signupSession.data.error);
-  assert.equal(signupSession.data.user.role, "student");
-  assert.equal(signupSession.data.user.fullName, "Kari-an M. O'Neil Jr.");
-  assert.equal(signupSession.data.user.sectionId, null);
-  signupClient.setCsrfToken(signupSession.data.csrfToken);
-  const duplicateSignup = await createClient(baseUrl).request("/api/signup", {
+  assert.equal(institutionalStudent.status, 201, institutionalStudent.data.error);
+  assert.equal(institutionalStudent.data.username, "kari-an.student@nstp.edu");
+  assert.equal(institutionalStudent.data.fullName, "Kari-an M. O'Neil Jr.");
+  const institutionalStudentClient = createClient(baseUrl);
+  const institutionalStudentSession = await signIn(institutionalStudentClient, "KARI-AN.STUDENT@NSTP.EDU", "StudentPass123!");
+  assert.equal(institutionalStudentSession.role, "student");
+  assert.equal(institutionalStudentSession.sectionId, sectionB.id);
+  const duplicateEmail = await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "STUDENT.SIGNUP",
+      email: "KARI-AN.STUDENT@NSTP.EDU",
       firstName: "Another",
       lastName: "Student",
-      password: "StudentPass123!"
+      password: "StudentPass123!",
+      role: "student",
+      sectionId: sectionB.id
     }
   });
-  assert.equal(duplicateSignup.status, 409);
+  assert.equal(duplicateEmail.status, 409);
 
   const additionalAdmin = await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "test.admin2",
+      email: "second.admin@nstp.edu",
       firstName: "Second",
       middleName: "A",
       lastName: "Admin",
@@ -214,7 +227,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     const admin = createClient(baseUrl);
     const setup = await admin.request("/api/setup", {
       method: "POST",
-      body: { idNumber: "weekday.admin", firstName: "Weekday", lastName: "Admin", password: "AdminPass123!" }
+      body: { email: "weekday.admin@nstp.edu", firstName: "Weekday", lastName: "Admin", password: "AdminPass123!" }
     });
     assert.equal(setup.status, 200, setup.data.error);
     const adminSession = await admin.request("/api/me");
@@ -227,7 +240,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     const student = await admin.request("/api/users", {
       method: "POST",
       body: {
-        idNumber: "20231061",
+        email: "weekday.student@nstp.edu",
         firstName: "Weekday",
         lastName: "Student",
         password: "StudentPass123!",
@@ -251,15 +264,15 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     assert.equal(schedule.status, 200, schedule.data.error);
     const codes = await admin.request("/api/users");
     const studentAccount = codes.data.find((user) => user.id === student.data.id);
-    assert.equal(studentAccount.username, "20231061");
+    assert.equal(studentAccount.username, "weekday.student@nstp.edu");
     const qrToken = studentAccount.qrToken;
     const checkIn = await admin.request("/api/attendance/scan", {
       method: "POST",
-      body: { studentIdNumber: "20231061", action: "in" }
+      body: { studentIdNumber: "weekday.student@nstp.edu", action: "in" }
     });
     assert.equal(checkIn.status, 200, checkIn.data.error);
     assert.equal(checkIn.data.date, date);
-    assert.equal(checkIn.data.studentNumber, "20231061");
+    assert.equal(checkIn.data.studentNumber, "weekday.student@nstp.edu");
     assert.equal(checkIn.data.status, "late");
 
     const dailyAttendance = await admin.request(`/api/attendance?date=${date}`);
@@ -287,7 +300,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     const outOnlyStudent = await admin.request("/api/users", {
       method: "POST",
       body: {
-        idNumber: "20231062",
+        email: "out.only@nstp.edu",
         firstName: "Out",
         lastName: "Only",
         password: "StudentPass123!",
@@ -298,7 +311,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     assert.equal(outOnlyStudent.status, 201, outOnlyStudent.data.error);
     const outOnlyScan = await admin.request("/api/attendance/scan", {
       method: "POST",
-      body: { studentIdNumber: "20231062", action: "out" }
+      body: { studentIdNumber: "out.only@nstp.edu", action: "out" }
     });
     assert.equal(outOnlyScan.status, 200, outOnlyScan.data.error);
     assert.equal(outOnlyScan.data.status, "late");
@@ -311,7 +324,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     const noOutStudent = await admin.request("/api/users", {
       method: "POST",
       body: {
-        idNumber: "20231063",
+        email: "no.checkout@nstp.edu",
         firstName: "No",
         lastName: "Checkout",
         password: "StudentPass123!",
@@ -322,7 +335,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     assert.equal(noOutStudent.status, 201, noOutStudent.data.error);
     const noOutCheckIn = await admin.request("/api/attendance/scan", {
       method: "POST",
-      body: { studentIdNumber: "20231063", action: "in" }
+      body: { studentIdNumber: "no.checkout@nstp.edu", action: "in" }
     });
     assert.equal(noOutCheckIn.status, 200, noOutCheckIn.data.error);
     const beforeCheckoutClose = await admin.request(`/api/attendance?date=${date}`);
@@ -349,13 +362,13 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(additionalAdmin.status, 201, additionalAdmin.data.error);
   assert.equal(additionalAdmin.data.fullName, "Second A Admin III");
   const additionalAdminClient = createClient(baseUrl);
-  const additionalAdminUser = await signIn(additionalAdminClient, "test.admin2", "AdminPass123!");
+  const additionalAdminUser = await signIn(additionalAdminClient, "second.admin@nstp.edu", "AdminPass123!");
   assert.equal(additionalAdminUser.role, "admin");
 
   const facilitator = (await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "test.facilitator",
+      email: "test.facilitator@nstp.edu",
       firstName: "Test",
       lastName: "Facilitator",
       password: "Facilitator123!",
@@ -371,7 +384,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const studentA = (await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "test.studenta",
+      email: "test.studenta@nstp.edu",
       lastName: "Student A",
       firstName: "Test",
       password: "StudentPass123!",
@@ -382,7 +395,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const studentB = (await admin.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "test.studentb",
+      email: "test.studentb@nstp.edu",
       lastName: "Student B",
       firstName: "Test",
       password: "StudentPass123!",
@@ -392,20 +405,15 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   })).data;
 
   const facilitatorClient = createClient(baseUrl);
-  const facilitatorSession = await signIn(facilitatorClient, "test.facilitator", "Facilitator123!");
+  const facilitatorSession = await signIn(facilitatorClient, "test.facilitator@nstp.edu", "Facilitator123!");
   assert.equal(facilitatorSession.sectionId, sectionA.id);
-  const unassignedSignups = await facilitatorClient.request("/api/unassigned-students");
-  assert.equal(unassignedSignups.status, 200, unassignedSignups.data.error);
-  assert.ok(unassignedSignups.data.students.some((user) => user.username === "student.signup"));
-  const adminUnassignedSignups = await admin.request("/api/unassigned-students");
-  assert.equal(adminUnassignedSignups.status, 403);
   const facilitatorRoster = await facilitatorClient.request("/api/users");
-  assert.deepEqual(facilitatorRoster.data.map((user) => user.username), ["test.studenta"]);
+  assert.deepEqual(facilitatorRoster.data.map((user) => user.username), ["test.studenta@nstp.edu"]);
 
   const facilitatorCreatedStudent = await facilitatorClient.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "NSTP-003",
+      email: "Cameron.Sample@NSTP.EDU",
       lastName: "Sample",
       firstName: "Cameron",
       middleName: "M",
@@ -415,12 +423,12 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     }
   });
   assert.equal(facilitatorCreatedStudent.status, 201, facilitatorCreatedStudent.data.error);
-  assert.equal(facilitatorCreatedStudent.data.username, "NSTP-003");
+  assert.equal(facilitatorCreatedStudent.data.username, "cameron.sample@nstp.edu");
   assert.equal(facilitatorCreatedStudent.data.fullName, "Cameron M Sample Jr.");
   const duplicateId = await facilitatorClient.request("/api/users", {
     method: "POST",
     body: {
-      idNumber: "nstp-003",
+      email: "CAMERON.SAMPLE@NSTP.EDU",
       lastName: "Another",
       firstName: "Student",
       password: "StudentPass123!"
@@ -428,7 +436,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   });
   assert.equal(duplicateId.status, 409);
   const createdStudentClient = createClient(baseUrl);
-  const createdStudentSession = await signIn(createdStudentClient, "nstp-003", "StudentPass123!");
+  const createdStudentSession = await signIn(createdStudentClient, "cameron.sample@nstp.edu", "StudentPass123!");
   assert.equal(createdStudentSession.fullName, "Cameron M Sample Jr.");
   assert.equal(createdStudentSession.sectionId, sectionA.id);
   const newStudentQr = await createdStudentClient.requestAsset(`/api/qr/${createdStudentSession.id}`);
@@ -456,7 +464,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   });
   assert.equal(assignment.status, 201, assignment.data.error);
   const studentClient = createClient(baseUrl);
-  const studentSession = await signIn(studentClient, "test.studenta", "StudentPass123!");
+  const studentSession = await signIn(studentClient, "test.studenta@nstp.edu", "StudentPass123!");
   const permission = await facilitatorClient.request("/api/scanner-permissions", {
     method: "POST", body: { studentId: studentA.id }
   });
@@ -464,7 +472,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const studentAfterGrant = await studentClient.request("/api/me");
   assert.equal(studentAfterGrant.data.user.canScan, true);
   const studentBClient = createClient(baseUrl);
-  await signIn(studentBClient, "test.studentb", "StudentPass123!");
+  await signIn(studentBClient, "test.studentb@nstp.edu", "StudentPass123!");
   const studentBAfterGrant = await studentBClient.request("/api/me");
   assert.equal(studentBAfterGrant.data.user.canScan, false);
   const studentCodes = await admin.request("/api/users");
@@ -541,21 +549,21 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const reviewedSubmissions = await admin.request(`/api/assignments/${assignment.data.id}/submissions`);
   assert.equal(reviewedSubmissions.data.length, 1);
   assert.equal(reviewedSubmissions.data[0].full_name, "Test Student A");
-  assert.equal(reviewedSubmissions.data[0].username, "test.studenta");
+  assert.equal(reviewedSubmissions.data[0].username, "test.studenta@nstp.edu");
   assert.equal(reviewedSubmissions.data[0].section_name, "Section A");
 
   const facilitatorAttendance = await facilitatorClient.request(`/api/attendance?date=${sessionDate}`);
   assert.equal(facilitatorAttendance.data.canVoidSection, true);
   assert.deepEqual(
     facilitatorAttendance.data.students.map((student) => student.username).sort(),
-    ["NSTP-003", "test.studenta"]
+    ["cameron.sample@nstp.edu", "test.studenta@nstp.edu"]
   );
   const studentAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
   assert.equal(studentAttendance.data.canVoidSection, true);
   assert.deepEqual(studentAttendance.data.voidableStudents, []);
   assert.deepEqual(
     studentAttendance.data.students.map((student) => student.username),
-    ["test.studenta"]
+    ["test.studenta@nstp.edu"]
   );
   const adminAttendance = await admin.request(`/api/attendance?date=${sessionDate}`);
   assert.equal(adminAttendance.data.canVoidSection, true);
@@ -585,22 +593,12 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).absences, 1);
   assert.equal(studentSession.role, "student");
   assert.equal(studentB.role, "student");
-  const assignedSignup = await facilitatorClient.request(
-    `/api/unassigned-students/${signupSession.data.user.id}/section`,
-    { method: "PATCH", body: { sectionId: sectionB.id } }
-  );
-  assert.equal(assignedSignup.status, 200, assignedSignup.data.error);
-  const signupSessionAfterAssignment = await signupClient.request("/api/me");
-  assert.equal(signupSessionAfterAssignment.data.user.sectionId, sectionA.id);
-  assert.equal(signupSessionAfterAssignment.data.user.sectionName, "Section A");
-  const unassignedSignupsAfterAssignment = await facilitatorClient.request("/api/unassigned-students");
-  assert.ok(!unassignedSignupsAfterAssignment.data.students.some((user) => user.username === "student.signup"));
   for (const [role, client] of [
     ["admin", admin],
     ["facilitator", facilitatorClient],
     ["student", studentClient],
     ["new student account", createdStudentClient],
-    ["self-registered student", signupClient]
+    ["institutional email student", institutionalStudentClient]
   ]) {
     const logout = await client.request("/api/logout", { method: "POST" });
     assert.equal(logout.status, 200, `${role}: ${logout.data.error}`);

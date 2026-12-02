@@ -209,9 +209,9 @@ function renderSetup() {
           </div>
           <div class="field-row">
             <label class="field">Password<input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="200"></label>
-            <label class="field">ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="off"></label>
+            <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           </div>
-          <p class="subtle">The ID number is used to sign in. Use at least 10 characters for the password.</p>
+          <p class="subtle">Use your institutional email to sign in. Choose a password with at least 10 characters.</p>
           <div id="setup-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Set up admin</button>
         </form>
@@ -255,15 +255,14 @@ function renderLogin() {
         <h1>Welcome back</h1>
         <p>Sign in to view attendance, manage your class, or submit a reflection.</p>
         <form id="login-form">
-          <div class="field"><label for="login-username">Username or ID number</label><input id="login-username" name="username" autocomplete="username" required></div>
+          <div class="field"><label for="login-username">Institutional email or existing username</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
           <div id="login-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Sign in</button>
         </form>
-        <div class="account-prompt">Don't have an account? <button class="text-link" id="show-signup" type="button">Sign up</button></div>
         ${demoRoles.length ? `<div class="demo-login"><div><strong>Quick demo sign-in</strong><span>Demo sessions can change data in this installation. Do not use demo accounts with a live roster.</span></div><div class="demo-buttons">${demoRoles.map(([role, label]) => `<button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button">Continue as demo ${label}</button>`).join("")}</div><div id="demo-login-error" class="form-error"></div></div>` : ""}
         <div id="history-return-error" class="form-error" role="alert"></div>
-        <div class="auth-foot">Student accounts can sign up here. Contact your NSTP administrator for staff access.</div>
+        <div class="auth-foot">Accounts are created by NSTP staff. Contact your administrator for access.</div>
       </div>
     </section>`;
   document.getElementById("login-form").addEventListener("submit", async (event) => {
@@ -281,7 +280,6 @@ function renderLogin() {
       error.textContent = errorText(failure);
     }
   });
-  document.getElementById("show-signup").addEventListener("click", () => renderSignup());
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     const buttons = [...document.querySelectorAll("[data-demo-role]")];
     buttons.forEach((item) => { item.disabled = true; });
@@ -297,87 +295,6 @@ function renderLogin() {
       document.getElementById("demo-login-error").textContent = errorText(error);
     }
   }));
-}
-
-function renderSignup() {
-  appRoot.innerHTML = `
-    <section class="auth-wrap signin-wrap">
-      <div class="auth-card signup-card">
-        <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
-        <div class="eyebrow" style="margin-top:24px">Student registration</div>
-        <h1>Create your account</h1>
-        <p>Sign up as a student. Your student ID will be your username, and a facilitator will assign your section. Hyphens and other punctuation in names are supported.</p>
-        <form id="signup-form">
-          <div class="field-row">
-            <label class="field">First name<input name="firstName" required maxlength="80" autocomplete="given-name"></label>
-            <label class="field">Middle initial<input name="middleName" maxlength="20" autocomplete="additional-name"></label>
-          </div>
-          <div class="field-row">
-            <label class="field">Last name<input name="lastName" required maxlength="80" autocomplete="family-name"></label>
-            <label class="field">Suffix (optional)
-              <select id="signup-suffix-choice" name="suffixChoice">
-                <option value="">None</option>
-                <option value="Jr.">Jr.</option>
-                <option value="Sr.">Sr.</option>
-                <option value="Other">Other</option>
-              </select>
-            </label>
-          </div>
-          <div class="field-row">
-            <label class="field">Student ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="username"></label>
-            <label class="field">Password<input id="signup-password" name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-          </div>
-          <label class="field" id="signup-other-suffix-field" hidden>Other suffix<input id="signup-other-suffix" name="otherSuffix" maxlength="20" autocomplete="honorific-suffix"></label>
-          <label class="field">Confirm password<input name="confirmPassword" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-          <p class="subtle">Use at least 10 characters for your password. Your account is active immediately; a facilitator will assign your section.</p>
-          <div id="signup-error" class="form-error" role="alert"></div>
-          <button class="btn btn-primary btn-block" id="signup-submit" type="submit">Create student account</button>
-        </form>
-        <div class="account-prompt">Already have an account? <button class="text-link" id="show-login" type="button">Sign in</button></div>
-        <div class="auth-foot">For facilitator or administrator access, contact your NSTP administrator.</div>
-      </div>
-    </section>`;
-
-  const form = document.getElementById("signup-form");
-  const error = document.getElementById("signup-error");
-  const submit = document.getElementById("signup-submit");
-  const suffixChoice = document.getElementById("signup-suffix-choice");
-  const otherSuffix = document.getElementById("signup-other-suffix");
-  const otherSuffixField = document.getElementById("signup-other-suffix-field");
-  document.getElementById("show-login").addEventListener("click", renderLogin);
-  suffixChoice.addEventListener("change", () => {
-    otherSuffixField.hidden = suffixChoice.value !== "Other";
-    otherSuffix.required = suffixChoice.value === "Other";
-    if (!otherSuffix.required) otherSuffix.value = "";
-  });
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(form));
-    error.textContent = "";
-    if (values.password !== values.confirmPassword) {
-      error.textContent = "The passwords do not match.";
-      return;
-    }
-    values.suffix = values.suffixChoice === "Other" ? values.otherSuffix : values.suffixChoice;
-    if (values.suffixChoice === "Other" && !values.suffix.trim()) {
-      error.textContent = "Enter your suffix.";
-      return;
-    }
-    delete values.confirmPassword;
-    delete values.suffixChoice;
-    delete values.otherSuffix;
-    submit.disabled = true;
-    try {
-      await request("/api/signup", { method: "POST", body: values });
-      sessionStorage.removeItem("nstp-require-login");
-      sessionStorage.removeItem("demo-session");
-      sessionStorage.removeItem("demo-session-role");
-      reloadApp();
-    } catch (failure) {
-      error.textContent = errorText(failure);
-      submit.disabled = false;
-    }
-  });
 }
 
 function portalNavigation() {
@@ -402,7 +319,7 @@ async function renderPortal() {
       <div class="account"><div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
     </header>
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
-    ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account is active. A facilitator will assign your section. Refresh or sign in again after assignment to see your section.</div>` : ""}
+    ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
       <aside class="sidebar"><div class="nav-label">Workspace</div><nav class="nav-list">${nav.map(([key, label]) => `<button class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"><span class="nav-icon">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
       <section id="main-content" class="main-content"></section>
@@ -499,7 +416,7 @@ async function renderOverview(main) {
 
 function attendanceTable(students, own = false, allowVoid = false) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
-  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Student number</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Institutional email</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr>${own ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>` : `<td><span class="person">${escapeHtml(student.full_name)}</span></td>`}
       <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
@@ -517,7 +434,7 @@ function scannerAttendees(attendance, isStudentScanner) {
 
 function scannerAttendeeTable(students) {
   if (!students.length) return `<div class="empty">No students are marked present or late for this date.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Student number</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th></tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th></tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
       <td>${escapeHtml(student.section_name || "—")}</td>
       <td>${semesterLabel(student.semester)}</td>
@@ -527,7 +444,7 @@ function scannerAttendeeTable(students) {
 
 function semesterAttendanceTable(students) {
   if (!students.length) return `<div class="empty">No student accounts are available for this attendance report.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Student number</th><th>Section</th><th>Sessions counted</th><th>Present</th><th>Late</th><th>Absences</th><th>Attendance rate</th><th>Semester standing</th></tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Sessions counted</th><th>Present</th><th>Late</th><th>Absences</th><th>Attendance rate</th><th>Semester standing</th></tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
       <td>${escapeHtml(student.section_name || "—")}</td>
       <td>${Number(student.sessions_counted || 0)}</td><td>${Number(student.present || 0)}</td><td>${Number(student.late || 0)}</td>
@@ -563,7 +480,7 @@ async function renderAttendance(main) {
   ]);
   const own = state.user.role === "student";
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
-    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Student ID number: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this ID number for manual attendance.</p></div></div>
+    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this email to an authorized scanner.</p></div></div>
       <div class="code-grid">
         <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">Download QR</a></div>
         <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">Download barcode</a></div>
@@ -602,7 +519,7 @@ async function renderAttendance(main) {
   document.querySelectorAll("[data-void-attendance]").forEach((button) => button.addEventListener("click", async () => {
     const studentName = button.dataset.voidName;
     const studentNumber = button.dataset.voidNumber;
-    if (!window.confirm(`Void ${studentName} (student number ${studentNumber})'s attendance for ${displayDate(state.sessionDate)}? The record will remain visible as voided.`)) return;
+    if (!window.confirm(`Void ${studentName} (${studentNumber})'s attendance for ${displayDate(state.sessionDate)}? The record will remain visible as voided.`)) return;
     button.disabled = true;
     try {
       const data = await request(`/api/attendance/${button.dataset.voidAttendance}/void`, {
@@ -610,7 +527,7 @@ async function renderAttendance(main) {
         body: { date: state.sessionDate }
       });
       await renderAttendance(main);
-      document.getElementById("attendance-message").textContent = `${data.student} (student number ${studentNumber})'s attendance has been voided.`;
+      document.getElementById("attendance-message").textContent = `${data.student} (${studentNumber})'s attendance has been voided.`;
     } catch (error) {
       document.getElementById("attendance-error").textContent = errorText(error);
       button.disabled = false;
@@ -775,8 +692,8 @@ async function renderScanner(main) {
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
-        <div class="field"><label for="manual-student-id">Student ID number</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, 20231061"></div>
-        <button class="btn btn-secondary btn-block" id="manual-scan">Record by ID number</button>
+        <div class="field"><label for="manual-student-id">Student institutional email or existing username</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, student@school.edu"></div>
+        <button class="btn btn-secondary btn-block" id="manual-scan">Record attendance</button>
         <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: QR and common 1D barcodes including Code 128, Code 39, EAN, and UPC."}</p>
       </section>
     </div>
@@ -827,7 +744,7 @@ async function renderScanner(main) {
           `Attendance recorded for ${displayDate(scanDate)}.`;
       }
       result.className = "scan-result good";
-      result.textContent = `${data.student} (student number ${data.studentNumber}) · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
+      result.textContent = `${data.student} (${data.studentNumber}) · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
       document.getElementById("manual-student-id").value = "";
       try {
         await refreshAttendees();
@@ -847,7 +764,7 @@ async function renderScanner(main) {
     if (studentIdNumber) submitScan(studentIdNumber, true);
     else {
       result.className = "scan-result bad";
-      result.textContent = "Enter the student's ID number.";
+      result.textContent = "Enter the student's institutional email or existing username.";
     }
   });
   start.addEventListener("click", async () => {
@@ -921,9 +838,9 @@ async function renderScannerPermissions(main) {
         ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign your section from the People page.</div>`
         : `<div class="panel-head"><div><h2>${escapeHtml(data.section.name)}</h2><p>One student can hold scanner permission for this section at a time. Permission stays active until revoked.</p></div></div>
           ${data.permission
-            ? `<div class="permission-summary"><div><span class="badge submitted">Scanner authorized</span><div class="person" style="margin-top:9px">${escapeHtml(data.permission.full_name)}</div><div class="cell-sub">Student number: ${escapeHtml(data.permission.username)} · granted ${escapeHtml(displayDate(data.permission.granted_at.slice(0, 10)))}</div></div><button class="btn btn-danger btn-small" id="revoke-scanner">Revoke access</button></div>`
+            ? `<div class="permission-summary"><div><span class="badge submitted">Scanner authorized</span><div class="person" style="margin-top:9px">${escapeHtml(data.permission.full_name)}</div><div class="cell-sub">Institutional email: ${escapeHtml(data.permission.username)} · granted ${escapeHtml(displayDate(data.permission.granted_at.slice(0, 10)))}</div></div><button class="btn btn-danger btn-small" id="revoke-scanner">Revoke access</button></div>`
             : data.students.length
-              ? `<form id="grant-scanner-form"><div class="field"><label for="scanner-student">Choose one student in your section</label><select id="scanner-student" name="studentId" required>${data.students.map((student) => `<option value="${student.id}">${escapeHtml(student.full_name)} — Student number: ${escapeHtml(student.username)}</option>`).join("")}</select></div><button class="btn btn-primary" type="submit">Grant scanner permission</button></form>`
+              ? `<form id="grant-scanner-form"><div class="field"><label for="scanner-student">Choose one student in your section</label><select id="scanner-student" name="studentId" required>${data.students.map((student) => `<option value="${student.id}">${escapeHtml(student.full_name)} — ${escapeHtml(student.username)}</option>`).join("")}</select></div><button class="btn btn-primary" type="submit">Grant scanner permission</button></form>`
               : `<div class="empty">There are no students in this section yet.</div>`
           }`
       }
@@ -985,7 +902,7 @@ async function renderRoster(main) {
         </div>
         <div class="field-row">
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-          <label class="field">ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="off"></label>
+          <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
         </div>
         <div class="field-row">
           <label class="field">Role<select name="role" id="account-role"><option value="student">Student</option><option value="facilitator">Facilitator</option><option value="admin">Admin</option></select></label>
@@ -1003,10 +920,10 @@ async function renderRoster(main) {
           <label class="field">Suffix (optional)<input name="suffix" maxlength="20" autocomplete="honorific-suffix"></label>
         </div>
         <div class="field-row">
+          <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-          <label class="field">ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="off"></label>
         </div>
-        <p class="subtle">Middle name and suffix are optional. The student ID number is also used to sign in. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
+        <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
   const accountRows = users.map((user) => `<tr>
@@ -1019,7 +936,7 @@ async function renderRoster(main) {
   const unassignedRows = unassignedStudents.map((student) => `<tr>
     <td class="person">${escapeHtml(student.full_name)}</td>
     <td>${escapeHtml(student.username)}</td>
-    <td><button class="btn btn-primary btn-small" data-assign-signup="${Number(student.id)}" aria-label="Assign ${escapeHtml(student.full_name)} to my section">Assign to my section</button></td>
+    <td><button class="btn btn-primary btn-small" data-assign-student="${Number(student.id)}" aria-label="Assign ${escapeHtml(student.full_name)} to my section">Assign to my section</button></td>
   </tr>`).join("");
   const facilitatorRows = facilitators.map((facilitator) => `<tr>
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
@@ -1032,17 +949,17 @@ async function renderRoster(main) {
       ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
     </section>` : "";
   const unassignedPanel = !admin ? `<section class="panel">
-      <div class="panel-head"><div><h2>Unassigned sign-ups</h2><p>Assign each student to ${escapeHtml(state.user.sectionName || "your section")}.</p></div><span class="badge">${unassignedStudents.length} waiting</span></div>
+      <div class="panel-head"><div><h2>Unassigned students</h2><p>Assign legacy unassigned student accounts to ${escapeHtml(state.user.sectionName || "your section")}.</p></div><span class="badge">${unassignedStudents.length} waiting</span></div>
       ${!sectionAssigned
         ? `<div class="empty">Ask an admin to assign your facilitator account to a section before assigning students.</div>`
         : unassignedStudents.length
-          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Student ID number</th><th>Action</th></tr></thead><tbody>${unassignedRows}</tbody></table></div>`
-          : `<div class="empty">No new student sign-ups are waiting for section assignment.</div>`}
-      <div id="unassigned-signups-error" class="form-error" role="alert"></div>
+          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Action</th></tr></thead><tbody>${unassignedRows}</tbody></table></div>`
+          : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
+      <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>${admin ? "ID number / username" : "Student ID number"}</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
+  const headers = `<th>Name</th><th>Institutional email</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
-    <section class="panel"><div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Facilitators and students can view attendance; students can submit assignments." : "Students can view attendance and submit assignments."}</p></div></div>
+    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
@@ -1077,12 +994,12 @@ async function renderRoster(main) {
       form.querySelector(".form-error").textContent = errorText(error);
     }
   }));
-  document.querySelectorAll("[data-assign-signup]").forEach((button) => button.addEventListener("click", async () => {
+  document.querySelectorAll("[data-assign-student]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
-    const error = document.getElementById("unassigned-signups-error");
+    const error = document.getElementById("unassigned-students-error");
     error.textContent = "";
     try {
-      await request(`/api/unassigned-students/${encodeURIComponent(button.dataset.assignSignup)}/section`, {
+      await request(`/api/unassigned-students/${encodeURIComponent(button.dataset.assignStudent)}/section`, {
         method: "PATCH",
         body: {}
       });
@@ -1106,7 +1023,7 @@ async function renderRoster(main) {
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
     const studentNumber = button.dataset.codeUsername;
-    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Student number: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">Download QR</a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">Download barcode</a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
+    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Institutional email: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">Download QR</a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">Download barcode</a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
     document.getElementById("close-codes").addEventListener("click", () => document.getElementById("qr-modal-root").innerHTML = "");
     document.getElementById("code-backdrop").addEventListener("click", (event) => {
       if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
@@ -1195,7 +1112,7 @@ async function showSubmissions(id, title) {
   try {
     const submissions = await request(`/api/assignments/${encodeURIComponent(id)}/submissions`);
     const modal = root.firstElementChild;
-    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="table-wrap" style="max-height:55vh;margin:16px 0"><table><thead><tr><th>Student</th><th>Student number</th><th>Section</th><th>Submitted</th><th>Response</th></tr></thead><tbody>${submissions.map((item) => `<tr><td class="person">${escapeHtml(item.full_name)}</td><td>${escapeHtml(item.username)}</td><td>${escapeHtml(item.section_name || "—")}</td><td>${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</td><td style="white-space:normal;min-width:220px">${escapeHtml(item.content)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No submissions yet.</div>`;
+    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="table-wrap" style="max-height:55vh;margin:16px 0"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Submitted</th><th>Response</th></tr></thead><tbody>${submissions.map((item) => `<tr><td class="person">${escapeHtml(item.full_name)}</td><td>${escapeHtml(item.username)}</td><td>${escapeHtml(item.section_name || "—")}</td><td>${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</td><td style="white-space:normal;min-width:220px">${escapeHtml(item.content)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No submissions yet.</div>`;
   } catch (error) {
     root.querySelector(".loading").textContent = errorText(error);
   }

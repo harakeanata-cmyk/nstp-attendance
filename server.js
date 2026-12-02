@@ -262,7 +262,7 @@ function requireAttendanceScanner(req, res, next) {
 
 app.use("/api", (req, res, next) => {
   if (req.method === "GET" || req.path === "/setup" || req.path === "/login" ||
-      req.path === "/signup" || req.path === "/demo-login" || req.path === "/logout") {
+      req.path === "/demo-login" || req.path === "/logout") {
     return next();
   }
   if (!req.user) return res.status(401).json({ error: "Please sign in." });
@@ -281,22 +281,22 @@ app.get("/api/setup", (req, res) => {
 
 app.post("/api/setup", (req, res) => {
   const body = req.body || {};
-  const username = body.idNumber;
+  const email = body.email;
   const fullName = fullNameFromParts(body);
   const password = body.password;
   if (db.prepare("SELECT COUNT(*) AS count FROM users").get().count !== 0) {
     return res.status(409).json({ error: "Initial admin setup has already been completed." });
   }
-  if (!validUsername(username) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
-    return res.status(400).json({ error: "Enter a valid ID number, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+  if (!validInstitutionalEmail(email) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
+    return res.status(400).json({ error: "Enter a valid institutional email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   try {
     const result = db.prepare(
       "INSERT INTO users (username, full_name, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)"
-    ).run(username.trim(), fullName.trim(), hashPassword(password), databaseTimestamp());
+    ).run(normalizeInstitutionalEmail(email), fullName.trim(), hashPassword(password), databaseTimestamp());
     createSession(req, res, Number(result.lastInsertRowid));
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That username is already in use." });
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That institutional email is already in use." });
     throw error;
   }
   res.json({ ok: true });
@@ -312,35 +312,6 @@ app.post("/api/login", (req, res) => {
   }
   createSession(req, res, user.id);
   res.json({ ok: true });
-});
-
-app.post("/api/signup", (req, res) => {
-  const body = req.body || {};
-  const username = body.idNumber;
-  const password = body.password;
-  const fullName = fullNameFromParts(body);
-  if (!validUsername(username) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
-    return res.status(400).json({
-      error: "Enter a valid student ID, first and last names, and a password of at least 10 characters. Middle initial and suffix are optional."
-    });
-  }
-  if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())) {
-    return res.status(409).json({ error: "That student ID is already in use." });
-  }
-  const qrToken = crypto.randomBytes(24).toString("base64url");
-  try {
-    const result = db.prepare(`
-      INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
-      VALUES (?, ?, ?, 'student', NULL, ?, ?)
-    `).run(username.trim(), fullName.trim(), hashPassword(password), qrToken, databaseTimestamp());
-    createSession(req, res, Number(result.lastInsertRowid));
-  } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return res.status(409).json({ error: "That student ID is already in use." });
-    }
-    throw error;
-  }
-  res.status(201).json({ ok: true });
 });
 
 app.post("/api/demo-login", (req, res) => {
@@ -393,8 +364,13 @@ function createSession(req, res, userId) {
   res.setHeader("Set-Cookie", `nstp_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800;${secure}`);
 }
 
-function validUsername(value) {
-  return typeof value === "string" && /^[a-zA-Z0-9._-]{3,40}$/.test(value.trim());
+function validInstitutionalEmail(value) {
+  return typeof value === "string" && value.trim().length <= 254 &&
+    /^[^\s@]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(value.trim());
+}
+
+function normalizeInstitutionalEmail(value) {
+  return value.trim().toLowerCase();
 }
 
 function validName(value) {
@@ -520,13 +496,13 @@ app.patch("/api/unassigned-students/:id/section", requireAuth, (req, res) => {
     return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
   }
   const studentId = Number(req.params.id);
-  if (!Number.isInteger(studentId)) return res.status(400).json({ error: "Choose a valid student signup." });
+  if (!Number.isInteger(studentId)) return res.status(400).json({ error: "Choose a valid student account." });
   const result = db.prepare(`
     UPDATE users SET section_id = ?
     WHERE id = ? AND role = 'student' AND section_id IS NULL
   `).run(req.user.sectionId, studentId);
   if (!result.changes) {
-    return res.status(409).json({ error: "That signup is no longer waiting for section assignment." });
+    return res.status(409).json({ error: "That student account is no longer waiting for section assignment." });
   }
   res.json({ ok: true });
 });
@@ -577,7 +553,7 @@ app.post("/api/users", requireAuth, (req, res) => {
   const isAdmin = req.user.role === "admin";
   const isFacilitator = req.user.role === "facilitator";
   const role = isFacilitator ? "student" : body.role;
-  const username = body.idNumber;
+  const email = body.email;
   const password = body.password;
   const sectionId = body.sectionId;
   const fullName = fullNameFromParts(body);
@@ -587,9 +563,9 @@ app.post("/api/users", requireAuth, (req, res) => {
   if (isFacilitator && !req.user.sectionId) {
     return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
   }
-  if (!validUsername(username) || !validName(fullName) || !validPassword(password) || !validNameParts(body) ||
+  if (!validInstitutionalEmail(email) || !validName(fullName) || !validPassword(password) || !validNameParts(body) ||
       !["student", "facilitator", "admin"].includes(role)) {
-    return res.status(400).json({ error: "Enter a valid ID number, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+    return res.status(400).json({ error: "Enter a valid institutional email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   let numericSectionId = null;
   if (role === "student" || role === "facilitator") {
@@ -599,19 +575,20 @@ app.post("/api/users", requireAuth, (req, res) => {
       return res.status(400).json({ error: `Select a valid section for this ${role}.` });
     }
   }
-  if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())) {
-    return res.status(409).json({ error: "That ID number is already in use." });
+  const username = normalizeInstitutionalEmail(email);
+  if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username)) {
+    return res.status(409).json({ error: "That institutional email is already in use." });
   }
   const qrToken = role === "student" ? crypto.randomBytes(24).toString("base64url") : null;
   try {
     const result = db.prepare(`
       INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(username.trim(), fullName.trim(), hashPassword(password), role, numericSectionId, qrToken, databaseTimestamp());
-    res.status(201).json({ id: Number(result.lastInsertRowid), username: username.trim(), fullName: fullName.trim(), role });
+    `).run(username, fullName.trim(), hashPassword(password), role, numericSectionId, qrToken, databaseTimestamp());
+    res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return res.status(409).json({ error: "That ID number is already in use." });
+      return res.status(409).json({ error: "That institutional email is already in use." });
     }
     throw error;
   }
@@ -952,7 +929,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
   const { qrToken, studentIdNumber, action, semester: requestedSemester } = req.body || {};
   const scanValue = typeof studentIdNumber === "string" ? studentIdNumber.trim() : qrToken;
   if (typeof scanValue !== "string" || !scanValue || !["in", "out"].includes(action)) {
-    return res.status(400).json({ error: "Enter a student ID number or scan a student code, then choose IN or OUT." });
+    return res.status(400).json({ error: "Enter a student's institutional email or scan a student code, then choose IN or OUT." });
   }
   const now = sessionNow();
   const { date, clock } = sessionDateAndClock(now);
@@ -963,7 +940,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
     return res.status(400).json({ error: "Choose the 1st or 2nd semester for this attendance." });
   }
   const student = findStudentByAttendanceCode(scanValue);
-  if (!student) return res.status(404).json({ error: "Student ID number or attendance code was not recognized." });
+  if (!student) return res.status(404).json({ error: "Institutional email or attendance code was not recognized." });
   if (req.user.role !== "admin" && student.section_id !== req.user.sectionId) {
     return res.status(403).json({ error: "Scanner access is limited to students in your assigned section." });
   }

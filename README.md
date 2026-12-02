@@ -7,7 +7,7 @@ A self-hosted NSTP attendance portal with QR and barcode scanning, role-based ac
 1. Install Node.js 20 or newer.
 2. In this folder, run `npm install`.
 3. Run `npm start`.
-4. Open `http://localhost:3000` and create the first administrator account with separate name fields, a password, and an ID number.
+4. Open `http://localhost:3000` and create the first administrator account with separate name fields, an institutional email, and an app-managed password.
 
 The database is created at `data/attendance.sqlite`. Back up this file regularly. Set `PORT` to change the listening port, or `DATA_DIR` to store the database in a different directory. The app uses `Asia/Manila` by default; set `TIME_ZONE` to an IANA timezone if needed.
 
@@ -34,9 +34,9 @@ Workspace modules are tracked in the page URL. The app opens to Attendance by de
 
 ## Roles and submissions
 
-- Admins create sections, accounts, assignments, set per-date session times, and scan student QR codes or Code 128 barcodes. First-time setup and account forms in **People** and **My section** use separate last name, first name, optional middle name and suffix, password, and ID number fields. A student's ID number (for example, `20231061`) is also their sign-in username and can be entered for manual attendance when a camera is unavailable. Every student account receives its own QR code and barcode; students can view and download both from **Attendance**, and admins can download them from **People**.
-- Students can self-register as active student accounts by providing their name, student ID, and password. New accounts start without a section; facilitators assign them to their section from **My section**. Middle initial and suffix are optional; names support punctuation such as hyphens and apostrophes. The ID number is their sign-in username.
-- Student numbers appear alongside student names in attendance, scanner, roster, scanner-permission, and assignment-submission views.
+- Admins create sections, accounts, assignments, set per-date session times, and scan student QR codes or Code 128 barcodes. First-time setup and account forms in **People** and **My section** use separate name fields, an institutional email, and a password managed by this app. Institutional emails are the sign-in usernames; the app does not verify email ownership or authenticate institutional passwords. Existing usernames remain usable for existing accounts. Every student account receives its own QR code and barcode; students can view and download both from **Attendance**, and admins can download them from **People**.
+- Public student sign-up is disabled. Admins and facilitators create student accounts using the student's institutional email, assign a section, and set an app-managed password. Middle name and suffix are optional; names support punctuation such as hyphens and apostrophes. Facilitators can assign a section to older student accounts that have no section yet.
+- Institutional emails appear alongside student names in attendance, scanner, roster, scanner-permission, and assignment-submission views. Authorized scanners can enter the email manually when a camera is unavailable.
 - Admins assign facilitators to sections. Facilitators can view their assigned section under **My section**, add student accounts to only that section, view its attendance and student codes, record attendance there, and authorize one student from that section to scan classmates' attendance codes until permission is revoked.
 - The attendance scanner displays students marked present or late for the current date below the scan controls and refreshes the list after successful scans. Choose the semester for each attendance record in the scanner before scanning.
 - Students can view their own attendance and submit or revise written assignment/reflection responses before the due date. A student with active facilitator-granted scanner permission can record attendance only for classmates in their own section.

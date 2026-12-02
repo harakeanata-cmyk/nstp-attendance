@@ -255,7 +255,7 @@ function renderLogin() {
         <h1>Welcome back</h1>
         <p>Sign in to view attendance, manage your class, or submit a reflection.</p>
         <form id="login-form">
-          <div class="field"><label for="login-username">Institutional email or existing username</label><input id="login-username" name="username" autocomplete="username" required></div>
+          <div class="field"><label for="login-username">Username or ID number</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
           <div id="login-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Sign in</button>

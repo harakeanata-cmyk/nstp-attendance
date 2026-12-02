@@ -1,0 +1,20 @@
+{
+  "name": "nstp-attendance",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NSTP Saturday attendance, QR scanning, and assignment submissions",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "bwip-js": "^4.7.0",
+    "html5-qrcode": "^2.3.8",
+    "qrcode": "^1.5.4",
+    "sql.js": "^1.13.0"
+  }
+}

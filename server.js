@@ -1,0 +1,1125 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const express = require("express");
+const QRCode = require("qrcode");
+const bwipjs = require("bwip-js");
+const initSqlJs = require("sql.js");
+const { calculateStanding, checkInStatus, isWithinTimeWindow, saturdayCount } = require("./attendance-policy");
+
+const demoAccounts = {
+  student: { username: "demo.student", role: "student" },
+  facilitator: { username: "demo.facilitator", role: "facilitator" },
+  admin: { username: "demo.admin", role: "admin" }
+};
+
+const defaultSessionSchedule = {
+  checkInStart: "07:30",
+  onTimeUntil: "08:00",
+  checkOutStart: "10:30",
+  checkOutEnd: "11:00"
+};
+const firstSemesterStartDate = "2026-06-22";
+
+const app = express();
+const port = Number(process.env.PORT || 3000);
+const timeZone = process.env.TIME_ZONE || "Asia/Manila";
+const dataDirectory = process.env.DATA_DIR || path.join(__dirname, "data");
+fs.mkdirSync(dataDirectory, { recursive: true });
+const databasePath = path.join(dataDirectory, "attendance.sqlite");
+let sqlDatabase;
+
+function persistDatabase() {
+  const temporaryPath = `${databasePath}.tmp`;
+  fs.writeFileSync(temporaryPath, Buffer.from(sqlDatabase.export()));
+  fs.renameSync(temporaryPath, databasePath);
+}
+
+const db = {
+  exec(sql) {
+    sqlDatabase.exec(sql);
+    persistDatabase();
+  },
+  prepare(sql) {
+    return {
+      get(...parameters) {
+        const statement = sqlDatabase.prepare(sql);
+        try {
+          statement.bind(parameters);
+          return statement.step() ? statement.getAsObject() : undefined;
+        } finally {
+          statement.free();
+        }
+      },
+      all(...parameters) {
+        const statement = sqlDatabase.prepare(sql);
+        const rows = [];
+        try {
+          statement.bind(parameters);
+          while (statement.step()) rows.push(statement.getAsObject());
+          return rows;
+        } finally {
+          statement.free();
+        }
+      },
+      run(...parameters) {
+        const statement = sqlDatabase.prepare(sql);
+        try {
+          statement.bind(parameters);
+          statement.step();
+        } finally {
+          statement.free();
+        }
+        const [changes, lastInsertRowid] = sqlDatabase.exec(
+          "SELECT changes(), last_insert_rowid()"
+        )[0].values[0];
+        persistDatabase();
+        return { changes, lastInsertRowid };
+      }
+    };
+  }
+};
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'facilitator', 'student')),
+    section_id INTEGER REFERENCES sections(id),
+    qr_token TEXT UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS sections (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS attendance (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_date TEXT NOT NULL,
+    semester INTEGER NOT NULL DEFAULT 1 CHECK (semester IN (1, 2)),
+    check_in TEXT,
+    check_out TEXT,
+    status TEXT NOT NULL CHECK (status IN ('present', 'late')),
+    voided_at TEXT,
+    voided_by_user_id INTEGER REFERENCES users(id),
+    UNIQUE(user_id, session_date)
+  );
+  CREATE TABLE IF NOT EXISTS session_schedules (
+    session_date TEXT PRIMARY KEY,
+    check_in_start TEXT NOT NULL,
+    on_time_until TEXT NOT NULL,
+    check_out_start TEXT NOT NULL,
+    check_out_end TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS assignments (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    due_date TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS submissions (
+    id INTEGER PRIMARY KEY,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(assignment_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf_token TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS scanner_permissions (
+    section_id INTEGER PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
+    student_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    granted_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    granted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+`;
+
+app.disable("x-powered-by");
+app.use(express.json({ limit: "64kb" }));
+app.use("/vendor", express.static(path.join(__dirname, "node_modules", "html5-qrcode")));
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, expectedHex] = stored.split(":");
+  const expected = Buffer.from(expectedHex, "hex");
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function tokenHash(token) {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function getLocalParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date);
+  return Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+}
+
+function sessionNow() {
+  const now = process.env.NODE_ENV === "test" && process.env.NSTP_TEST_NOW
+    ? new Date(process.env.NSTP_TEST_NOW)
+    : new Date();
+  if (Number.isNaN(now.getTime())) throw new Error("NSTP_TEST_NOW must be a valid date when set in tests.");
+  return now;
+}
+
+function databaseTimestamp(now = sessionNow()) {
+  return now.toISOString().replace("T", " ").slice(0, 19);
+}
+
+function sessionDateAndClock(now = sessionNow()) {
+  const parts = getLocalParts(now);
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    weekday: parts.weekday,
+    clock: `${parts.hour}:${parts.minute}:${parts.second}`
+  };
+}
+
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+app.use("/api", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  const cookie = req.headers.cookie || "";
+  const match = cookie.match(/(?:^|;\s*)nstp_session=([^;]+)/);
+  if (!match) return next();
+  const session = db.prepare(`
+    SELECT sessions.csrf_token, users.id, users.username, users.full_name, users.role, users.section_id,
+           sections.name AS section_name
+    FROM sessions JOIN users ON users.id = sessions.user_id
+    LEFT JOIN sections ON sections.id = users.section_id
+    WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+  `).get(tokenHash(decodeURIComponent(match[1])), Date.now());
+  if (session) {
+    req.user = {
+      id: session.id,
+      username: session.username,
+      fullName: session.full_name,
+      role: session.role,
+      sectionId: session.section_id,
+      sectionName: session.section_name
+    };
+    req.csrfToken = session.csrf_token;
+  }
+  next();
+});
+
+function requireAuth(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Admin access is required." });
+  next();
+}
+
+function hasScannerPermission(userId, sectionId) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM scanner_permissions
+    WHERE student_user_id = ? AND section_id = ?
+  `).get(userId, sectionId));
+}
+
+function requireAttendanceScanner(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  if (req.user.role === "admin") return next();
+  if (req.user.role === "facilitator") {
+    if (!req.user.sectionId) return res.status(403).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+    return next();
+  }
+  if (req.user.role !== "student" || !hasScannerPermission(req.user.id, req.user.sectionId)) {
+    return res.status(403).json({ error: "An active facilitator-granted scanner permission is required." });
+  }
+  next();
+}
+
+app.use("/api", (req, res, next) => {
+  if (req.method === "GET" || req.path === "/setup" || req.path === "/login" ||
+      req.path === "/demo-login" || req.path === "/logout") {
+    return next();
+  }
+  if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  if (!req.csrfToken || req.get("x-csrf-token") !== req.csrfToken) {
+    return res.status(403).json({ error: "Refresh the page and try again." });
+  }
+  next();
+});
+
+app.get("/api/setup", (req, res) => {
+  res.json({
+    setupRequired: db.prepare("SELECT COUNT(*) AS count FROM users").get().count === 0,
+    demoAccountsAvailable: getDemoAccountsAvailable()
+  });
+});
+
+app.post("/api/setup", (req, res) => {
+  const body = req.body || {};
+  const username = body.idNumber;
+  const fullName = fullNameFromParts(body);
+  const password = body.password;
+  if (db.prepare("SELECT COUNT(*) AS count FROM users").get().count !== 0) {
+    return res.status(409).json({ error: "Initial admin setup has already been completed." });
+  }
+  if (!validUsername(username) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
+    return res.status(400).json({ error: "Enter a valid ID number, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+  }
+  try {
+    const result = db.prepare(
+      "INSERT INTO users (username, full_name, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)"
+    ).run(username.trim(), fullName.trim(), hashPassword(password), databaseTimestamp());
+    createSession(req, res, Number(result.lastInsertRowid));
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That username is already in use." });
+    throw error;
+  }
+  res.json({ ok: true });
+});
+
+app.post("/api/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const user = typeof username === "string"
+    ? db.prepare("SELECT id, password_hash FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())
+    : null;
+  if (!user || typeof password !== "string" || !verifyPassword(password, user.password_hash)) {
+    return res.status(401).json({ error: "Incorrect username or password." });
+  }
+  createSession(req, res, user.id);
+  res.json({ ok: true });
+});
+
+app.post("/api/demo-login", (req, res) => {
+  const role = typeof req.body?.role === "string" ? req.body.role : "";
+  const account = Object.prototype.hasOwnProperty.call(demoAccounts, role) ? demoAccounts[role] : null;
+  if (!isDemoLoginEnabled() || !account) {
+    return res.status(404).json({ error: "Demo sign-in is unavailable." });
+  }
+  const user = db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+    .get(account.username, account.role);
+  if (!user) return res.status(404).json({ error: "That demo account is not set up." });
+  createSession(req, res, user.id);
+  res.json({ ok: true, demo: true, role: account.role });
+});
+
+app.post("/api/logout", (req, res) => {
+  const match = (req.headers.cookie || "").match(/(?:^|;\s*)nstp_session=([^;]+)/);
+  if (match) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash(decodeURIComponent(match[1])));
+  res.setHeader("Set-Cookie", "nstp_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+  res.json({ ok: true });
+});
+
+function isDemoLoginEnabled() {
+  const explicitlyEnabled = process.env.ENABLE_DEMO_LOGIN === "true";
+  const enabledByDefault = process.env.NODE_ENV !== "production" &&
+    process.env.ENABLE_DEMO_LOGIN !== "false";
+  return explicitlyEnabled || enabledByDefault;
+}
+
+function getDemoAccountsAvailable() {
+  if (!isDemoLoginEnabled()) {
+    return { student: false, facilitator: false, admin: false };
+  }
+  const available = {};
+  for (const [label, account] of Object.entries(demoAccounts)) {
+    const user = db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+      .get(account.username, account.role);
+    available[label] = Boolean(user);
+  }
+  return available;
+}
+
+function createSession(req, res, userId) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const csrfToken = crypto.randomBytes(24).toString("base64url");
+  const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, csrf_token, expires_at) VALUES (?, ?, ?, ?)")
+    .run(tokenHash(token), userId, csrfToken, expiresAt);
+  const secure = process.env.NODE_ENV === "production" ? " Secure;" : "";
+  res.setHeader("Set-Cookie", `nstp_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800;${secure}`);
+}
+
+function validUsername(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9._-]{3,40}$/.test(value.trim());
+}
+
+function validName(value) {
+  return typeof value === "string" && value.trim().length >= 2 && value.trim().length <= 100;
+}
+
+function validNamePart(value) {
+  return typeof value === "string" && value.trim().length >= 1 && value.trim().length <= 80;
+}
+
+function validOptionalNamePart(value) {
+  return value === undefined || value === null ||
+    (typeof value === "string" && value.trim().length <= 80);
+}
+
+function validNameParts(body) {
+  return validNamePart(body.lastName) &&
+    validNamePart(body.firstName) &&
+    validOptionalNamePart(body.middleName) &&
+    validOptionalNamePart(body.suffix);
+}
+
+function fullNameFromParts(body) {
+  const parts = [body.firstName, body.middleName, body.lastName, body.suffix]
+    .map((part) => typeof part === "string" ? part.trim() : "");
+  return parts.filter(Boolean).join(" ");
+}
+
+function validPassword(value) {
+  return typeof value === "string" && value.length >= 10 && value.length <= 200;
+}
+
+app.get("/api/me", requireAuth, (req, res) => {
+  const canScan = req.user.role === "admin" || Boolean(db.prepare(`
+    SELECT 1 FROM scanner_permissions WHERE student_user_id = ? AND section_id = ?
+  `).get(req.user.id, req.user.sectionId));
+  res.json({ user: { ...req.user, canScan }, csrfToken: req.csrfToken, timeZone });
+});
+
+app.get("/api/scanner-permissions", requireAuth, (req, res) => {
+  if (req.user.role !== "facilitator") return res.status(403).json({ error: "Facilitator access is required." });
+  if (!req.user.sectionId) {
+    return res.json({ section: null, students: [], permission: null });
+  }
+  const students = db.prepare(`
+    SELECT id, full_name, username FROM users
+    WHERE role = 'student' AND section_id = ?
+    ORDER BY full_name COLLATE NOCASE
+  `).all(req.user.sectionId);
+  const permission = db.prepare(`
+    SELECT scanner_permissions.student_user_id, users.full_name, users.username,
+           scanner_permissions.granted_at
+    FROM scanner_permissions JOIN users ON users.id = scanner_permissions.student_user_id
+    WHERE scanner_permissions.section_id = ?
+  `).get(req.user.sectionId);
+  res.json({
+    section: { id: req.user.sectionId, name: req.user.sectionName },
+    students,
+    permission: permission || null
+  });
+});
+
+app.post("/api/scanner-permissions", requireAuth, (req, res) => {
+  if (req.user.role !== "facilitator") return res.status(403).json({ error: "Facilitator access is required." });
+  if (!req.user.sectionId) return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  const studentId = Number(req.body?.studentId);
+  if (!Number.isInteger(studentId) || !db.prepare(`
+    SELECT 1 FROM users WHERE id = ? AND role = 'student' AND section_id = ?
+  `).get(studentId, req.user.sectionId)) {
+    return res.status(400).json({ error: "Choose a student from your assigned section." });
+  }
+  const current = db.prepare("SELECT student_user_id FROM scanner_permissions WHERE section_id = ?")
+    .get(req.user.sectionId);
+  if (current?.student_user_id === studentId) return res.json({ ok: true });
+  if (current) return res.status(409).json({ error: "A student already has scanner access for this section. Revoke it before granting access to another student." });
+  db.prepare(`
+    INSERT INTO scanner_permissions (section_id, student_user_id, granted_by_user_id)
+    VALUES (?, ?, ?)
+  `).run(req.user.sectionId, studentId, req.user.id);
+  res.status(201).json({ ok: true });
+});
+
+app.delete("/api/scanner-permissions", requireAuth, (req, res) => {
+  if (req.user.role !== "facilitator") return res.status(403).json({ error: "Facilitator access is required." });
+  if (!req.user.sectionId) return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  db.prepare("DELETE FROM scanner_permissions WHERE section_id = ?").run(req.user.sectionId);
+  res.json({ ok: true });
+});
+
+app.get("/api/today", requireAuth, (req, res) => {
+  const today = sessionDateAndClock();
+  res.json({ ...today, semester: getSemesterNumberForDate(today.date) });
+});
+
+app.get("/api/sections", requireAuth, (req, res) => {
+  res.json(db.prepare(`
+    SELECT sections.id, sections.name, COUNT(users.id) AS student_count
+    FROM sections LEFT JOIN users ON users.section_id = sections.id AND users.role = 'student'
+    GROUP BY sections.id ORDER BY sections.name COLLATE NOCASE
+  `).all());
+});
+
+app.post("/api/sections", requireAdmin, (req, res) => {
+  const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+  if (name.length < 1 || name.length > 80) return res.status(400).json({ error: "Section name must be 1–80 characters." });
+  try {
+    const result = db.prepare("INSERT INTO sections (name) VALUES (?)").run(name);
+    res.status(201).json({ id: Number(result.lastInsertRowid), name });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That section already exists." });
+    throw error;
+  }
+});
+
+app.get("/api/users", requireAuth, (req, res) => {
+  let filter;
+  let parameters;
+  if (req.user.role === "admin") {
+    filter = "1 = 1";
+    parameters = [];
+  } else if (req.user.role === "facilitator") {
+    filter = "users.role = 'student' AND users.section_id = ?";
+    parameters = [req.user.sectionId || -1];
+  } else {
+    filter = "users.id = ?";
+    parameters = [req.user.id];
+  }
+  const users = db.prepare(`
+    SELECT users.id, users.username, users.full_name, users.role, users.section_id,
+           sections.name AS section_name, users.qr_token,
+           CASE WHEN scanner_permissions.student_user_id IS NULL THEN 0 ELSE 1 END AS can_scan
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    LEFT JOIN scanner_permissions ON scanner_permissions.student_user_id = users.id
+    WHERE ${filter}
+    ORDER BY users.full_name COLLATE NOCASE
+  `).all(...parameters);
+  res.json(users.map(({ qr_token, ...user }) => ({
+    ...user,
+    canScan: Boolean(user.can_scan),
+    qrToken: req.user.role === "admin" ? qr_token : undefined
+  })));
+});
+
+app.post("/api/users", requireAuth, (req, res) => {
+  const body = req.body || {};
+  const isAdmin = req.user.role === "admin";
+  const isFacilitator = req.user.role === "facilitator";
+  const role = isFacilitator ? "student" : body.role;
+  const username = body.idNumber;
+  const password = body.password;
+  const sectionId = body.sectionId;
+  const fullName = fullNameFromParts(body);
+  if (!isAdmin && !(isFacilitator && role === "student")) {
+    return res.status(403).json({ error: "Only admins can create non-student accounts." });
+  }
+  if (isFacilitator && !req.user.sectionId) {
+    return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  }
+  if (!validUsername(username) || !validName(fullName) || !validPassword(password) || !validNameParts(body) ||
+      !["student", "facilitator", "admin"].includes(role)) {
+    return res.status(400).json({ error: "Enter a valid ID number, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+  }
+  let numericSectionId = null;
+  if (role === "student" || role === "facilitator") {
+    numericSectionId = isFacilitator ? req.user.sectionId : Number(sectionId);
+    if (!Number.isInteger(numericSectionId) ||
+        !db.prepare("SELECT 1 FROM sections WHERE id = ?").get(numericSectionId)) {
+      return res.status(400).json({ error: `Select a valid section for this ${role}.` });
+    }
+  }
+  if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())) {
+    return res.status(409).json({ error: "That ID number is already in use." });
+  }
+  const qrToken = role === "student" ? crypto.randomBytes(24).toString("base64url") : null;
+  try {
+    const result = db.prepare(`
+      INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(username.trim(), fullName.trim(), hashPassword(password), role, numericSectionId, qrToken, databaseTimestamp());
+    res.status(201).json({ id: Number(result.lastInsertRowid), username: username.trim(), fullName: fullName.trim(), role });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return res.status(409).json({ error: "That ID number is already in use." });
+    }
+    throw error;
+  }
+});
+
+app.patch("/api/users/:id/section", requireAdmin, (req, res) => {
+  const userId = Number(req.params.id);
+  const sectionId = Number(req.body?.sectionId);
+  const target = db.prepare("SELECT id, role, section_id FROM users WHERE id = ?").get(userId);
+  if (!target || target.role !== "facilitator") return res.status(404).json({ error: "Facilitator account not found." });
+  if (!Number.isInteger(sectionId) || !db.prepare("SELECT 1 FROM sections WHERE id = ?").get(sectionId)) {
+    return res.status(400).json({ error: "Select a valid section." });
+  }
+  if (target.section_id !== sectionId) {
+    if (target.section_id) {
+      db.prepare("DELETE FROM scanner_permissions WHERE section_id = ? AND granted_by_user_id = ?")
+        .run(target.section_id, userId);
+    }
+    db.prepare("UPDATE users SET section_id = ? WHERE id = ?").run(sectionId, userId);
+  }
+  res.json({ ok: true });
+});
+
+function isValidDateString(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function addCalendarMonths(dateString, months) {
+  const date = new Date(`${dateString}T12:00:00Z`);
+  const day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  date.setUTCDate(Math.min(day, lastDay));
+  return date.toISOString().slice(0, 10);
+}
+
+function shiftDate(dateString, days) {
+  const date = new Date(`${dateString}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function getSemesterNumberForDate(date) {
+  const secondSemesterStart = addCalendarMonths(firstSemesterStartDate, 6);
+  const secondSemesterEnd = shiftDate(addCalendarMonths(secondSemesterStart, 6), -1);
+  return date >= secondSemesterStart && date <= secondSemesterEnd ? 2 : 1;
+}
+
+function isSaturdayDate(value) {
+  const date = new Date(`${value}T12:00:00Z`);
+  return new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(date) === "Sat";
+}
+
+function isValidTimeString(value) {
+  return typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function getSessionSchedule(date) {
+  const saved = db.prepare(`
+    SELECT check_in_start, on_time_until, check_out_start, check_out_end
+    FROM session_schedules WHERE session_date = ?
+  `).get(date);
+  return {
+    date,
+    configured: Boolean(saved),
+    checkInStart: saved?.check_in_start || defaultSessionSchedule.checkInStart,
+    onTimeUntil: saved?.on_time_until || defaultSessionSchedule.onTimeUntil,
+    checkOutStart: saved?.check_out_start || defaultSessionSchedule.checkOutStart,
+    checkOutEnd: saved?.check_out_end || defaultSessionSchedule.checkOutEnd
+  };
+}
+
+function formatTimeLabel(value) {
+  const [hours, minutes] = value.split(":").map(Number);
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+}
+
+app.get("/api/session-schedule", requireAuth, (req, res) => {
+  const date = typeof req.query.date === "string" ? req.query.date : "";
+  if (!isValidDateString(date)) return res.status(400).json({ error: "Choose a valid attendance date." });
+  res.json(getSessionSchedule(date));
+});
+
+app.put("/api/session-schedule", requireAdmin, (req, res) => {
+  const { date, checkInStart, onTimeUntil, checkOutStart, checkOutEnd } = req.body || {};
+  if (!isValidDateString(date)) return res.status(400).json({ error: "Choose a valid attendance date." });
+  if (![checkInStart, onTimeUntil, checkOutStart, checkOutEnd].every(isValidTimeString)) {
+    return res.status(400).json({ error: "Enter all session times in a valid 24-hour time format." });
+  }
+  if (checkInStart > onTimeUntil || onTimeUntil >= checkOutStart || checkOutStart > checkOutEnd) {
+    return res.status(400).json({ error: "Times must be ordered: check-in opens, on-time cutoff, check-out opens, then check-out closes." });
+  }
+  db.prepare(`
+    INSERT INTO session_schedules
+      (session_date, check_in_start, on_time_until, check_out_start, check_out_end)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(session_date) DO UPDATE SET
+      check_in_start = excluded.check_in_start,
+      on_time_until = excluded.on_time_until,
+      check_out_start = excluded.check_out_start,
+      check_out_end = excluded.check_out_end
+  `).run(date, checkInStart, onTimeUntil, checkOutStart, checkOutEnd);
+  res.json({ ok: true, ...getSessionSchedule(date) });
+});
+
+app.get("/api/attendance", requireAuth, (req, res) => {
+  const requestedDate = typeof req.query.date === "string" ? req.query.date : sessionDateAndClock().date;
+  if (!isValidDateString(requestedDate)) return res.status(400).json({ error: "Invalid session date." });
+  let visibilityFilter = "1 = 1";
+  let visibilityParameters = [];
+  if (req.user.role === "student") {
+    visibilityFilter = "users.id = ?";
+    visibilityParameters = [req.user.id];
+  } else if (req.user.role === "facilitator") {
+    visibilityFilter = "users.section_id = ?";
+    visibilityParameters = [req.user.sectionId || -1];
+  }
+  const rows = db.prepare(`
+    SELECT users.id AS user_id, users.full_name, users.username, sections.name AS section_name,
+           users.created_at, attendance.check_in, attendance.check_out, attendance.status,
+           attendance.semester,
+           attendance.voided_at
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    LEFT JOIN attendance ON attendance.user_id = users.id AND attendance.session_date = ?
+    WHERE users.role = 'student' AND ${visibilityFilter}
+    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
+  `).all(requestedDate, ...visibilityParameters);
+  const today = sessionDateAndClock().date;
+  const canVoidSection = requestedDate <= today && (
+    req.user.role === "admin" ||
+    req.user.role === "facilitator" ||
+    (req.user.role === "student" && hasScannerPermission(req.user.id, req.user.sectionId))
+  );
+  const voidableStudents = req.user.role === "student" && canVoidSection
+    ? db.prepare(`
+      SELECT users.id AS user_id, users.full_name, users.username, sections.name AS section_name,
+             attendance.check_in, attendance.check_out, attendance.status, attendance.semester
+      FROM attendance JOIN users ON users.id = attendance.user_id
+      LEFT JOIN sections ON sections.id = users.section_id
+      WHERE attendance.session_date = ? AND attendance.voided_at IS NULL
+        AND attendance.check_in IS NOT NULL AND users.role = 'student' AND users.section_id = ?
+      ORDER BY users.full_name COLLATE NOCASE
+    `).all(requestedDate, req.user.sectionId).map((row) => ({ ...row, attendance: row.status, can_void: true }))
+    : [];
+  const pastRecords = db.prepare(`
+    SELECT user_id, session_date, status FROM attendance
+    WHERE session_date <= ? AND status IN ('present', 'late') AND voided_at IS NULL
+  `).all(requestedDate);
+  const recordsByUser = new Map();
+  for (const record of pastRecords) {
+    if (!recordsByUser.has(record.user_id)) recordsByUser.set(record.user_id, []);
+    recordsByUser.get(record.user_id).push(record);
+  }
+  res.json({
+    date: requestedDate,
+    canVoidSection,
+    voidableStudents,
+    schedule: getSessionSchedule(requestedDate),
+    students: rows.map((row) => {
+      const history = recordsByUser.get(row.user_id) || [];
+      const enrolledDate = new Intl.DateTimeFormat("en-CA", { timeZone })
+        .format(new Date(`${row.created_at.replace(" ", "T")}Z`));
+      const standing = calculateStanding(enrolledDate, requestedDate, today, history);
+      const attendance = enrolledDate > requestedDate
+        ? "not enrolled"
+        : row.voided_at ? "voided" : row.status ||
+          (requestedDate < today ? isSaturdayDate(requestedDate) ? "absent" : "not scheduled" : "not yet");
+      return {
+        user_id: row.user_id,
+        full_name: row.full_name,
+        username: row.username,
+        section_name: row.section_name,
+        semester: row.semester,
+        check_in: row.check_in,
+        check_out: row.check_out,
+        attendance,
+        can_void: Boolean(canVoidSection && row.status && !row.voided_at),
+        lates: standing.lates,
+        absences: standing.absences,
+        dropped: standing.dropped
+      };
+    })
+  });
+});
+
+app.get("/api/attendance/semester", requireAuth, (req, res) => {
+  const semester = typeof req.query.semester === "string" ? req.query.semester : "1";
+  if (!["1", "2"].includes(semester)) return res.status(400).json({ error: "Choose semester 1 or 2." });
+  const semesterNumber = Number(semester);
+  const startDate = semesterNumber === 1
+    ? firstSemesterStartDate
+    : addCalendarMonths(firstSemesterStartDate, 6);
+  const endDate = shiftDate(addCalendarMonths(startDate, 6), -1);
+  const today = sessionDateAndClock().date;
+  const reportThrough = endDate < today ? endDate : today;
+  const currentSessionIsSaturday = today >= startDate && today <= endDate && isSaturdayDate(today);
+  const completedThrough = currentSessionIsSaturday ? shiftDate(today, -1) : reportThrough;
+
+  let visibilityFilter = "1 = 1";
+  let visibilityParameters = [];
+  if (req.user.role === "student") {
+    visibilityFilter = "users.id = ?";
+    visibilityParameters = [req.user.id];
+  } else if (req.user.role === "facilitator") {
+    visibilityFilter = "users.section_id = ?";
+    visibilityParameters = [req.user.sectionId || -1];
+  }
+  const students = db.prepare(`
+    SELECT users.id AS user_id, users.full_name, users.username, users.section_id,
+           sections.name AS section_name, users.created_at
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    WHERE users.role = 'student' AND ${visibilityFilter}
+    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
+  `).all(...visibilityParameters);
+  const records = db.prepare(`
+    SELECT attendance.user_id, attendance.session_date, attendance.status, users.section_id
+    FROM attendance JOIN users ON users.id = attendance.user_id
+    WHERE attendance.semester = ? AND attendance.session_date <= ?
+      AND attendance.voided_at IS NULL AND attendance.status IN ('present', 'late')
+      AND users.role = 'student' AND ${visibilityFilter}
+    ORDER BY attendance.session_date
+  `).all(semesterNumber, today, ...visibilityParameters).filter((record) => isSaturdayDate(record.session_date));
+  const recordsByUser = new Map();
+  for (const record of records) {
+    if (!recordsByUser.has(record.user_id)) recordsByUser.set(record.user_id, []);
+    recordsByUser.get(record.user_id).push(record);
+  }
+  const sessionVisibilityFilter = req.user.role === "admin" ? "1 = 1" : "users.section_id = ?";
+  const sessionVisibilityParameters = req.user.role === "admin" ? [] : [req.user.sectionId || -1];
+  const outsideTermSessionsBySection = new Map();
+  for (const session of db.prepare(`
+    SELECT DISTINCT users.section_id, attendance.session_date
+    FROM attendance JOIN users ON users.id = attendance.user_id
+    WHERE attendance.semester = ? AND attendance.session_date <= ?
+      AND attendance.voided_at IS NULL AND attendance.check_in IS NOT NULL
+      AND attendance.status IN ('present', 'late') AND users.role = 'student'
+      AND ${sessionVisibilityFilter}
+    ORDER BY attendance.session_date
+  `).all(semesterNumber, today, ...sessionVisibilityParameters).filter((row) =>
+    isSaturdayDate(row.session_date) &&
+    (row.session_date < startDate || row.session_date > endDate)
+  )) {
+    if (!outsideTermSessionsBySection.has(session.section_id)) {
+      outsideTermSessionsBySection.set(session.section_id, new Set());
+    }
+    outsideTermSessionsBySection.get(session.section_id).add(session.session_date);
+  }
+  const outsideTermSessions = Array.from(outsideTermSessionsBySection.values())
+    .reduce((count, dates) => count + dates.size, 0);
+
+  res.json({
+    semester: semesterNumber,
+    startDate,
+    endDate,
+    asOfDate: reportThrough,
+    scheduledSaturdays: saturdayCount(startDate, endDate),
+    outsideTermSessions,
+    students: students.map((student) => {
+      const enrolledDate = new Intl.DateTimeFormat("en-CA", { timeZone })
+        .format(new Date(`${student.created_at.replace(" ", "T")}Z`));
+      const eligibleStart = enrolledDate > startDate ? enrolledDate : startDate;
+      const pastTermSessions = eligibleStart <= completedThrough ? saturdayCount(eligibleStart, completedThrough) : 0;
+      const outsideTermDates = Array.from(outsideTermSessionsBySection.get(student.section_id) || [])
+        .filter((date) => date >= enrolledDate);
+      const pastOutsideTermSessions = outsideTermDates.filter((date) => date < today);
+      const studentRecords = (recordsByUser.get(student.user_id) || [])
+        .filter((record) => record.session_date >= startDate && record.session_date <= endDate
+          ? record.session_date >= eligibleStart && record.session_date <= reportThrough
+          : outsideTermDates.includes(record.session_date));
+      const completedRecords = studentRecords.filter((record) =>
+        record.session_date < startDate || record.session_date > endDate
+          ? record.session_date < today
+          : record.session_date <= completedThrough
+      );
+      const currentRecord = studentRecords.find((record) => record.session_date === today);
+      const present = completedRecords.filter((record) => record.status === "present").length +
+        (currentRecord?.status === "present" ? 1 : 0);
+      const late = completedRecords.filter((record) => record.status === "late").length +
+        (currentRecord?.status === "late" ? 1 : 0);
+      const pastSessions = pastTermSessions + pastOutsideTermSessions.length;
+      const sessionsCounted = pastSessions + (currentRecord ? 1 : 0);
+      const absences = Math.max(0, pastSessions - completedRecords.length) + Math.floor(late / 3);
+      return {
+        user_id: student.user_id,
+        full_name: student.full_name,
+        username: student.username,
+        section_name: student.section_name,
+        sessions_counted: sessionsCounted,
+        present,
+        late,
+        absences,
+        attendance_rate: sessionsCounted ? Math.round(((present + late) / sessionsCounted) * 100) : null,
+        dropped: absences >= 3
+      };
+    })
+  });
+});
+
+app.post("/api/attendance/:studentId/void", requireAttendanceScanner, (req, res) => {
+  const date = req.body?.date;
+  if (!isValidDateString(date)) {
+    return res.status(400).json({ error: "Select a valid attendance date to void." });
+  }
+  if (date > sessionDateAndClock().date) {
+    return res.status(400).json({ error: "Future attendance cannot be voided." });
+  }
+  const student = db.prepare(`
+    SELECT id, full_name, section_id FROM users WHERE id = ? AND role = 'student'
+  `).get(Number(req.params.studentId));
+  if (!student) return res.status(404).json({ error: "Student not found." });
+  if (req.user.role !== "admin" && student.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can void attendance only for students in your assigned section." });
+  }
+  const existing = db.prepare("SELECT id, voided_at FROM attendance WHERE user_id = ? AND session_date = ?")
+    .get(student.id, date);
+  if (!existing || existing.voided_at) {
+    return res.status(409).json({ error: `No active attendance record was found for ${student.full_name} today.` });
+  }
+  const now = sessionNow();
+  const result = db.prepare("UPDATE attendance SET voided_at = ?, voided_by_user_id = ? WHERE id = ? AND voided_at IS NULL")
+    .run(now.toISOString(), req.user.id, existing.id);
+  if (!result.changes) {
+    return res.status(409).json({ error: `The attendance for ${student.full_name} was already voided.` });
+  }
+  res.json({ ok: true, student: student.full_name, action: "VOID", date });
+});
+
+app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
+  const { qrToken, studentIdNumber, action, semester: requestedSemester } = req.body || {};
+  const scanValue = typeof studentIdNumber === "string" ? studentIdNumber.trim() : qrToken;
+  if (typeof scanValue !== "string" || !scanValue || !["in", "out"].includes(action)) {
+    return res.status(400).json({ error: "Enter a student ID number or scan a student code, then choose IN or OUT." });
+  }
+  const now = sessionNow();
+  const { date, clock } = sessionDateAndClock(now);
+  const semester = requestedSemester === undefined
+    ? getSemesterNumberForDate(date)
+    : Number(requestedSemester);
+  if (![1, 2].includes(semester)) {
+    return res.status(400).json({ error: "Choose the 1st or 2nd semester for this attendance." });
+  }
+  const student = findStudentByAttendanceCode(scanValue);
+  if (!student) return res.status(404).json({ error: "Student ID number or attendance code was not recognized." });
+  if (req.user.role !== "admin" && student.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "Scanner access is limited to students in your assigned section." });
+  }
+
+  const existing = db.prepare("SELECT * FROM attendance WHERE user_id = ? AND session_date = ?").get(student.id, date);
+  const time = new Intl.DateTimeFormat("en-CA", {
+    timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).format(now);
+  const schedule = getSessionSchedule(date);
+  if (action === "in") {
+    if (clock < `${schedule.checkInStart}:00`) {
+      return res.status(400).json({ error: `Check-in opens at ${formatTimeLabel(schedule.checkInStart)}.` });
+    }
+    if (existing?.check_in && !existing.voided_at) {
+      return res.status(409).json({ error: `${student.full_name} is already checked in.` });
+    }
+    const status = checkInStatus(clock, schedule.onTimeUntil);
+    if (!existing) {
+      db.prepare("INSERT INTO attendance (user_id, session_date, semester, check_in, status) VALUES (?, ?, ?, ?, ?)")
+        .run(student.id, date, semester, time, status);
+    } else {
+      db.prepare(`
+        UPDATE attendance
+        SET semester = ?, check_in = ?, check_out = NULL, status = ?, voided_at = NULL, voided_by_user_id = NULL
+        WHERE id = ?
+      `).run(semester, time, status, existing.id);
+    }
+    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "IN", time, status, date });
+  }
+  if (!existing?.check_in || existing.voided_at) {
+    return res.status(400).json({ error: "The student must have an active check-in before checking out." });
+  }
+  if (existing.semester !== semester) {
+    return res.status(409).json({ error: `This attendance is assigned to the ${existing.semester === 1 ? "1st" : "2nd"} semester. Select the same semester for Attendance OUT.` });
+  }
+  if (existing.check_out) return res.status(409).json({ error: `${student.full_name} is already checked out.` });
+  if (!isWithinTimeWindow(clock, schedule.checkOutStart, schedule.checkOutEnd)) {
+    const message = clock < `${schedule.checkOutStart}:00`
+      ? `Check-out opens at ${formatTimeLabel(schedule.checkOutStart)}.`
+      : `Check-out closes at ${formatTimeLabel(schedule.checkOutEnd)}.`;
+    return res.status(400).json({ error: message });
+  }
+  db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
+  res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "OUT", time, status: existing.status, date });
+});
+
+function findStudentByAttendanceCode(scanValue) {
+  return db.prepare(`
+    SELECT users.id, users.full_name, users.username, users.section_id, sections.name AS section_name
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    WHERE users.role = 'student' AND (users.qr_token = ? OR users.username = ?)
+    ORDER BY CASE WHEN users.qr_token = ? THEN 0 ELSE 1 END
+    LIMIT 1
+  `).get(scanValue, scanValue, scanValue);
+}
+
+function requireStudentCodeAccess(req, res, next) {
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId)) return res.status(404).json({ error: "Student not found." });
+  const student = db.prepare("SELECT id, section_id, qr_token FROM users WHERE id = ? AND role = 'student'").get(userId);
+  if (!student) return res.status(404).json({ error: "Student not found." });
+  const authorized = req.user.role === "admin" ||
+    (req.user.role === "student" && req.user.id === student.id) ||
+    (req.user.role === "facilitator" && req.user.sectionId && req.user.sectionId === student.section_id);
+  if (!authorized) return res.status(403).json({ error: "You can only view attendance codes for your own account or assigned section." });
+  if (!student.qr_token) return res.status(409).json({ error: "Attendance codes have not been generated for this student." });
+  req.studentCode = student;
+  next();
+}
+
+app.get("/api/qr/:userId", requireAuth, requireStudentCodeAccess, asyncRoute(async (req, res) => {
+  const student = req.studentCode;
+  res.type("png").send(await QRCode.toBuffer(student.qr_token, {
+    width: 240,
+    margin: 2,
+    color: { dark: "#000000", light: "#FFFFFF" }
+  }));
+}));
+
+app.get("/api/barcode/:userId", requireAuth, requireStudentCodeAccess, asyncRoute(async (req, res) => {
+  const student = req.studentCode;
+  const barcode = await bwipjs.toBuffer({
+    bcid: "code128",
+    text: student.qr_token,
+    scale: 3,
+    height: 15,
+    includetext: true,
+    textxalign: "center",
+    barcolor: "000000",
+    backgroundcolor: "FFFFFF",
+    paddingwidth: 8,
+    paddingheight: 8
+  });
+  res.type("png").send(barcode);
+}));
+
+app.get("/api/assignments", requireAuth, (req, res) => {
+  const assignments = db.prepare(`
+    SELECT assignments.id, assignments.title, assignments.instructions, assignments.due_date,
+           submissions.content AS submission, submissions.submitted_at
+    FROM assignments LEFT JOIN submissions
+      ON submissions.assignment_id = assignments.id AND submissions.user_id = ?
+    ORDER BY assignments.created_at DESC
+  `).all(req.user.id);
+  if (req.user.role !== "admin") return res.json(assignments);
+  res.json(db.prepare(`
+    SELECT assignments.id, assignments.title, assignments.instructions, assignments.due_date,
+           assignments.created_at, COUNT(submissions.id) AS submission_count
+    FROM assignments LEFT JOIN submissions ON submissions.assignment_id = assignments.id
+    GROUP BY assignments.id ORDER BY assignments.created_at DESC
+  `).all());
+});
+
+app.post("/api/assignments", requireAdmin, (req, res) => {
+  const { title, instructions, dueDate } = req.body || {};
+  if (typeof title !== "string" || title.trim().length < 1 || title.trim().length > 120 ||
+      typeof instructions !== "string" || instructions.trim().length < 1 || instructions.trim().length > 5000 ||
+      (dueDate && !isValidDateString(dueDate))) {
+    return res.status(400).json({ error: "Enter a title, instructions, and an optional valid due date." });
+  }
+  const result = db.prepare(
+    "INSERT INTO assignments (title, instructions, due_date, created_at) VALUES (?, ?, ?, ?)"
+  ).run(title.trim(), instructions.trim(), dueDate || null, databaseTimestamp());
+  res.status(201).json({ id: Number(result.lastInsertRowid) });
+});
+
+app.post("/api/assignments/:id/submissions", (req, res) => {
+  if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  if (req.user.role !== "student") return res.status(403).json({ error: "Only students may submit assignments." });
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || content.length < 1 || content.length > 10000) {
+    return res.status(400).json({ error: "A response of 1–10,000 characters is required." });
+  }
+  const assignment = db.prepare("SELECT due_date FROM assignments WHERE id = ?").get(assignmentId);
+  if (!assignment) return res.status(404).json({ error: "Assignment not found." });
+  const today = sessionDateAndClock().date;
+  if (assignment.due_date && today > assignment.due_date) return res.status(400).json({ error: "The due date has passed; submissions are closed." });
+  db.prepare(`
+    INSERT INTO submissions (assignment_id, user_id, content, submitted_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(assignment_id, user_id) DO UPDATE SET content = excluded.content, submitted_at = excluded.submitted_at
+  `).run(assignmentId, req.user.id, content, databaseTimestamp());
+  res.json({ ok: true });
+});
+
+app.get("/api/assignments/:id/submissions", requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || !db.prepare("SELECT 1 FROM assignments WHERE id = ?").get(id)) {
+    return res.status(404).json({ error: "Assignment not found." });
+  }
+  res.json(db.prepare(`
+    SELECT users.full_name, users.username, sections.name AS section_name,
+           submissions.content, submissions.submitted_at
+    FROM submissions JOIN users ON users.id = submissions.user_id
+    LEFT JOIN sections ON sections.id = users.section_id
+    WHERE submissions.assignment_id = ?
+    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
+  `).all(id));
+});
+
+app.use(express.static(path.join(__dirname, "public"), {
+  setHeaders(res, filePath) {
+    if (path.extname(filePath) === ".html") res.setHeader("Cache-Control", "no-store");
+  }
+}));
+app.get("/{*path}", (req, res) => {
+  if (req.path.startsWith("/api/")) return res.status(404).json({ error: "API endpoint not found." });
+  res.setHeader("Cache-Control", "no-store");
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+app.use((error, req, res, next) => {
+  console.error(error);
+  if (res.headersSent) return next(error);
+  res.status(500).json({ error: "An unexpected server error occurred." });
+});
+
+async function start() {
+  const SQL = await initSqlJs({
+    locateFile: (file) => path.join(__dirname, "node_modules", "sql.js", "dist", file)
+  });
+  const initialData = fs.existsSync(databasePath) ? fs.readFileSync(databasePath) : null;
+  sqlDatabase = initialData ? new SQL.Database(initialData) : new SQL.Database();
+  sqlDatabase.exec("PRAGMA foreign_keys = ON");
+  sqlDatabase.exec(schema);
+  const userColumns = new Set(
+    sqlDatabase.exec("PRAGMA table_info(users)")[0].values.map((column) => column[1])
+  );
+  if (!userColumns.has("qr_token")) {
+    sqlDatabase.exec("ALTER TABLE users ADD COLUMN qr_token TEXT");
+  }
+  for (const student of db.prepare("SELECT id FROM users WHERE role = 'student' AND (qr_token IS NULL OR qr_token = '')").all()) {
+    db.prepare("UPDATE users SET qr_token = ? WHERE id = ?").run(
+      crypto.randomBytes(24).toString("base64url"),
+      student.id
+    );
+  }
+  const attendanceColumns = new Set(
+    sqlDatabase.exec("PRAGMA table_info(attendance)")[0].values.map((column) => column[1])
+  );
+  if (!attendanceColumns.has("semester")) {
+    sqlDatabase.exec("ALTER TABLE attendance ADD COLUMN semester INTEGER NOT NULL DEFAULT 1 CHECK (semester IN (1, 2))");
+    const secondSemesterStart = addCalendarMonths(firstSemesterStartDate, 6);
+    const secondSemesterEnd = shiftDate(addCalendarMonths(secondSemesterStart, 6), -1);
+    sqlDatabase.exec(`
+      UPDATE attendance
+      SET semester = CASE
+        WHEN session_date >= '${secondSemesterStart}' AND session_date <= '${secondSemesterEnd}' THEN 2
+        ELSE 1
+      END
+    `);
+  }
+  if (!attendanceColumns.has("voided_at")) {
+    sqlDatabase.exec("ALTER TABLE attendance ADD COLUMN voided_at TEXT");
+  }
+  if (!attendanceColumns.has("voided_by_user_id")) {
+    sqlDatabase.exec("ALTER TABLE attendance ADD COLUMN voided_by_user_id INTEGER REFERENCES users(id)");
+  }
+  persistDatabase();
+  app.listen(port, () => {
+    console.log(`NSTP Attendance running at http://localhost:${port} (${timeZone})`);
+  });
+}
+
+start().catch((error) => {
+  console.error("Unable to start NSTP Attendance:", error);
+  process.exitCode = 1;
+});

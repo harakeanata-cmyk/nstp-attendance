@@ -112,7 +112,8 @@ function displayTime(time) {
 
 function attendanceBadgeClass(student) {
   if (student.dropped) return "dropped";
-  return student.attendance === "voided" ? "voided" :
+  return student.attendance === "time out" ? "time-out" :
+    student.attendance === "voided" ? "voided" :
     student.attendance === "not yet" ? "not-yet" :
     student.attendance === "not enrolled" ? "not-enrolled" : student.attendance;
 }
@@ -390,8 +391,8 @@ async function renderOverview(main) {
   const attendance = await request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`);
   const assignments = await request("/api/assignments");
   const students = attendance.students;
-  const present = students.filter((student) => student.attendance === "present").length;
-  const late = students.filter((student) => student.attendance === "late").length;
+  const present = students.filter((student) => student.attendanceMark === "present").length;
+  const late = students.filter((student) => student.attendanceMark === "late").length;
   const absent = students.filter((student) => student.attendance === "absent").length;
   const submitted = assignments.filter((assignment) => assignment.submission).length;
   main.innerHTML = `${heading("Good day, " + state.user.fullName.split(" ")[0], "A quick look at today's attendance and class activity.", displayDate(state.sessionDate))}
@@ -427,7 +428,7 @@ function attendanceTable(students, own = false, allowVoid = false) {
 function scannerAttendees(attendance, isStudentScanner) {
   return isStudentScanner
     ? attendance.voidableStudents
-    : attendance.students.filter((student) => ["present", "late"].includes(student.attendance));
+    : attendance.students.filter((student) => ["present", "late"].includes(student.attendanceMark));
 }
 
 function scannerAttendeeTable(students) {
@@ -684,12 +685,12 @@ async function renderScanner(main) {
           <div id="scan-target" class="scan-target" aria-hidden="true"></div>
         </div>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button></div>
-        <div id="scan-result" class="scan-result">Scans can record attendance every day. OUT requires a same-day IN and the configured check-out time.</div>
+        <div id="scan-result" class="scan-result">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2><p class="subtle">Check-in opens at ${escapeHtml(displayTime(schedule.checkInStart))}; check-ins after ${escapeHtml(displayTime(schedule.onTimeUntil))} are late. Check-out is allowed from ${escapeHtml(displayTime(schedule.checkOutStart))} to ${escapeHtml(displayTime(schedule.checkOutEnd))} only.</p>
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
-        <p class="subtle">To record OUT, the student must first check in on the same day.</p>
+        <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
         <div class="field"><label for="manual-student-id">Student ID number</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, 20231061"></div>
         <button class="btn btn-secondary btn-block" id="manual-scan">Record by ID number</button>
         <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: QR and common 1D barcodes including Code 128, Code 39, EAN, and UPC."}</p>

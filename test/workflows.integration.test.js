@@ -252,6 +252,68 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
       body: { date }
     });
     assert.equal(voided.status, 200, voided.data.error);
+
+    const outOnlyStudent = await admin.request("/api/users", {
+      method: "POST",
+      body: {
+        idNumber: "20231062",
+        firstName: "Out",
+        lastName: "Only",
+        password: "StudentPass123!",
+        role: "student",
+        sectionId: section.data.id
+      }
+    });
+    assert.equal(outOnlyStudent.status, 201, outOnlyStudent.data.error);
+    const outOnlyScan = await admin.request("/api/attendance/scan", {
+      method: "POST",
+      body: { studentIdNumber: "20231062", action: "out" }
+    });
+    assert.equal(outOnlyScan.status, 200, outOnlyScan.data.error);
+    assert.equal(outOnlyScan.data.status, "late");
+    const outOnlyAttendance = await admin.request(`/api/attendance?date=${date}`);
+    const outOnlyRecord = outOnlyAttendance.data.students.find((record) => record.user_id === outOnlyStudent.data.id);
+    assert.equal(outOnlyRecord.attendance, "late");
+    assert.equal(outOnlyRecord.check_in, null);
+    assert.ok(outOnlyRecord.check_out);
+
+    const noOutStudent = await admin.request("/api/users", {
+      method: "POST",
+      body: {
+        idNumber: "20231063",
+        firstName: "No",
+        lastName: "Checkout",
+        password: "StudentPass123!",
+        role: "student",
+        sectionId: section.data.id
+      }
+    });
+    assert.equal(noOutStudent.status, 201, noOutStudent.data.error);
+    const noOutCheckIn = await admin.request("/api/attendance/scan", {
+      method: "POST",
+      body: { studentIdNumber: "20231063", action: "in" }
+    });
+    assert.equal(noOutCheckIn.status, 200, noOutCheckIn.data.error);
+    const beforeCheckoutClose = await admin.request(`/api/attendance?date=${date}`);
+    const beforeCloseRecord = beforeCheckoutClose.data.students.find((record) => record.user_id === noOutStudent.data.id);
+    assert.equal(beforeCloseRecord.attendance, "late");
+
+    const closedSchedule = await admin.request("/api/session-schedule", {
+      method: "PUT",
+      body: {
+        date,
+        checkInStart: "07:30",
+        onTimeUntil: "08:00",
+        checkOutStart: "10:30",
+        checkOutEnd: "10:40"
+      }
+    });
+    assert.equal(closedSchedule.status, 200, closedSchedule.data.error);
+    const afterCheckoutClose = await admin.request(`/api/attendance?date=${date}`);
+    const afterCloseRecord = afterCheckoutClose.data.students.find((record) => record.user_id === noOutStudent.data.id);
+    assert.equal(afterCloseRecord.attendance, "time out");
+    assert.equal(afterCloseRecord.attendanceMark, "late");
+    assert.equal(afterCloseRecord.check_out, null);
   });
   assert.equal(additionalAdmin.status, 201, additionalAdmin.data.error);
   assert.equal(additionalAdmin.data.fullName, "Second A Admin III");

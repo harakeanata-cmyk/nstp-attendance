@@ -23,7 +23,7 @@ Workspace modules are tracked in the page URL. The app opens to Attendance by de
 
 - The QR/barcode scanner accepts attendance on any calendar day. Students can check in and out once per date.
 - Default check-in opens at 7:30 AM and is on time through 8:00 AM; later check-ins are accepted and marked late. Admins can set a different schedule for any date from **Session times**.
-- Check-out is allowed only within the configured time range (default 10:30–11:00 AM) and requires an existing check-in.
+- Check-out is allowed only within the configured time range (default 10:30–11:00 AM). An OUT without an IN is recorded as late; a check-in without an OUT is marked **Time out** after the check-out window closes.
 - Semester summaries and absence/drop calculations continue to count Saturdays only; weekday scans appear in daily records but do not change Saturday standing.
 - Admins, facilitators, and currently authorized student scanners can void an active record for a current or past date from the **Attendance** module; facilitators and student scanners are limited to their own section. Voiding preserves the record for review and lets the student be scanned again. The module asks for confirmation.
 - The **Attendance** module includes selectable semester summaries: First Semester (June 22–December 21, 2026) and Second Semester (December 22, 2026–June 21, 2027). Reports count Saturday sessions only, show present and late marks separately, and exclude future or not-yet-completed Saturday sessions from current results.

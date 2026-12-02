@@ -679,7 +679,9 @@ app.get("/api/attendance", requireAuth, (req, res) => {
     WHERE users.role = 'student' AND ${visibilityFilter}
     ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
   `).all(requestedDate, ...visibilityParameters);
-  const today = sessionDateAndClock().date;
+  const currentSession = sessionDateAndClock();
+  const today = currentSession.date;
+  const schedule = getSessionSchedule(requestedDate);
   const canVoidSection = requestedDate <= today && (
     req.user.role === "admin" ||
     req.user.role === "facilitator" ||
@@ -692,7 +694,7 @@ app.get("/api/attendance", requireAuth, (req, res) => {
       FROM attendance JOIN users ON users.id = attendance.user_id
       LEFT JOIN sections ON sections.id = users.section_id
       WHERE attendance.session_date = ? AND attendance.voided_at IS NULL
-        AND attendance.check_in IS NOT NULL AND users.role = 'student' AND users.section_id = ?
+        AND users.role = 'student' AND users.section_id = ?
       ORDER BY users.full_name COLLATE NOCASE
     `).all(requestedDate, req.user.sectionId).map((row) => ({ ...row, attendance: row.status, can_void: true }))
     : [];
@@ -709,15 +711,18 @@ app.get("/api/attendance", requireAuth, (req, res) => {
     date: requestedDate,
     canVoidSection,
     voidableStudents,
-    schedule: getSessionSchedule(requestedDate),
+    schedule,
     students: rows.map((row) => {
       const history = recordsByUser.get(row.user_id) || [];
       const enrolledDate = new Intl.DateTimeFormat("en-CA", { timeZone })
         .format(new Date(`${row.created_at.replace(" ", "T")}Z`));
       const standing = calculateStanding(enrolledDate, requestedDate, today, history);
+      const timedOut = Boolean(row.check_in && !row.check_out && !row.voided_at &&
+        (requestedDate < today ||
+          (requestedDate === today && currentSession.clock > `${schedule.checkOutEnd}:59`)));
       const attendance = enrolledDate > requestedDate
         ? "not enrolled"
-        : row.voided_at ? "voided" : row.status ||
+        : row.voided_at ? "voided" : timedOut ? "time out" : row.status ||
           (requestedDate < today ? isSaturdayDate(requestedDate) ? "absent" : "not scheduled" : "not yet");
       return {
         user_id: row.user_id,
@@ -727,6 +732,7 @@ app.get("/api/attendance", requireAuth, (req, res) => {
         semester: row.semester,
         check_in: row.check_in,
         check_out: row.check_out,
+        attendanceMark: row.voided_at ? null : row.status,
         attendance,
         can_void: Boolean(canVoidSection && row.status && !row.voided_at),
         lates: standing.lates,
@@ -911,6 +917,9 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
     if (existing?.check_in && !existing.voided_at) {
       return res.status(409).json({ error: `${student.full_name} is already checked in.` });
     }
+    if (existing?.check_out && !existing.voided_at) {
+      return res.status(409).json({ error: `${student.full_name} is already checked out.` });
+    }
     const status = checkInStatus(clock, schedule.onTimeUntil);
     if (!existing) {
       db.prepare("INSERT INTO attendance (user_id, session_date, semester, check_in, status) VALUES (?, ?, ?, ?, ?)")
@@ -924,18 +933,34 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
     }
     return res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "IN", time, status, date });
   }
-  if (!existing?.check_in || existing.voided_at) {
-    return res.status(400).json({ error: "The student must have an active check-in before checking out." });
-  }
-  if (existing.semester !== semester) {
+  const hasActiveCheckIn = Boolean(existing?.check_in && !existing.voided_at);
+  if (hasActiveCheckIn && existing.semester !== semester) {
     return res.status(409).json({ error: `This attendance is assigned to the ${existing.semester === 1 ? "1st" : "2nd"} semester. Select the same semester for Attendance OUT.` });
   }
-  if (existing.check_out) return res.status(409).json({ error: `${student.full_name} is already checked out.` });
+  if (existing?.check_out && !existing.voided_at) {
+    return res.status(409).json({ error: `${student.full_name} is already checked out.` });
+  }
   if (!isWithinTimeWindow(clock, schedule.checkOutStart, schedule.checkOutEnd)) {
     const message = clock < `${schedule.checkOutStart}:00`
       ? `Check-out opens at ${formatTimeLabel(schedule.checkOutStart)}.`
       : `Check-out closes at ${formatTimeLabel(schedule.checkOutEnd)}.`;
     return res.status(400).json({ error: message });
+  }
+  if (!hasActiveCheckIn) {
+    if (existing) {
+      db.prepare(`
+        UPDATE attendance
+        SET semester = ?, check_in = NULL, check_out = ?, status = 'late',
+            voided_at = NULL, voided_by_user_id = NULL
+        WHERE id = ?
+      `).run(semester, time, existing.id);
+    } else {
+      db.prepare(`
+        INSERT INTO attendance (user_id, session_date, semester, check_out, status)
+        VALUES (?, ?, ?, ?, 'late')
+      `).run(student.id, date, semester, time);
+    }
+    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "OUT", time, status: "late", date });
   }
   db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
   res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "OUT", time, status: existing.status, date });

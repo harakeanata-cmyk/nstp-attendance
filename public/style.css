@@ -98,6 +98,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .badge.late { color: var(--amber); background: var(--amber-light); }
 .badge.absent, .badge.dropped { color: var(--red); background: var(--red-light); }
 .badge.voided { color: var(--red); background: var(--red-light); }
+.badge.time-out { color: var(--amber); background: var(--amber-light); }
 .badge.not-yet { color: #5d6871; background: #eef1f3; }
 .badge.not-enrolled { color: #718078; background: #f0f3f0; }
 .empty { padding: 30px 16px; color: var(--muted); text-align: center; font-size: 12px; }

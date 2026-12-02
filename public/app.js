@@ -248,7 +248,7 @@ function renderLogin() {
     ["admin", "Admin"]
   ].filter(([role]) => state.demoAccountsAvailable[role]);
   appRoot.innerHTML = `
-    <section class="auth-wrap">
+    <section class="auth-wrap signin-wrap">
       <div class="auth-card">
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">Saturday attendance</div>

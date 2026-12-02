@@ -24,6 +24,7 @@ button { cursor: pointer; }
 .app-shell { min-height: 100vh; }
 .loading { padding: 5rem 1rem; text-align: center; color: var(--muted); }
 .auth-wrap { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(ellipse at 70% 10%, #e6f0e9, transparent 38%), var(--canvas); }
+.auth-wrap.signin-wrap { background: linear-gradient(#10241b66, #10241b66), url("/signin-background.png") center / cover no-repeat; }
 .auth-card { width: min(100%, 430px); padding: 38px; border: 1px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 20px 60px #1937290d; }
 .brand-mark { display: grid; width: 48px; height: 48px; place-items: center; border-radius: 15px; color: white; background: var(--green); font-size: 15px; font-weight: 800; letter-spacing: .06em; }
 .signin-logo { display: block; width: 88px; height: 88px; border-radius: 50%; object-fit: contain; background: white; }

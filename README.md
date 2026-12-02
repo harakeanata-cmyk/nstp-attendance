@@ -17,6 +17,10 @@ Run `npm test` to check the attendance policy calculations.
 
 For camera scanning on devices other than localhost, serve the app over HTTPS because browsers restrict camera access on insecure origins.
 
+## Keeping collaborator copies in sync
+
+The shared VS Code workspace settings fetch GitHub updates every three minutes, so incoming commits appear in Source Control. Auto-fetch does not overwrite local files; each collaborator still needs to use **Pull** or **Sync Changes** to apply updates safely.
+
 Workspace modules are tracked in the page URL. The app opens to Attendance by default; browser Back and Forward within the app return to the previous module, and reloading keeps the current module open. Returning to the app through browser Back or Forward requires a fresh sign-in for every role. API responses and the app document are sent with `Cache-Control: no-store`. The app requests the browser's standard confirmation before a reload or full-page navigation. Browsers may suppress this prompt until the page has received user interaction, control the wording themselves, and do not allow a site to trigger reload confirmations on other websites.
 
 ## Attendance policy

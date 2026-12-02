@@ -321,7 +321,7 @@ async function renderPortal() {
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
-      <aside class="sidebar"><div class="nav-label">Workspace</div><nav class="nav-list">${nav.map(([key, label]) => `<button class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"><span class="nav-icon">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
+      <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
       <section id="main-content" class="main-content"></section>
     </div>`;
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -392,17 +392,55 @@ async function renderOverview(main) {
   const attendance = await request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`);
   const assignments = await request("/api/assignments");
   const students = attendance.students;
+  const student = students[0];
   const present = students.filter((student) => student.attendanceMark === "present").length;
   const late = students.filter((student) => student.attendanceMark === "late").length;
   const absent = students.filter((student) => student.attendance === "absent").length;
   const submitted = assignments.filter((assignment) => assignment.submission).length;
-  main.innerHTML = `${heading("Good day, " + state.user.fullName.split(" ")[0], "A quick look at today's attendance and class activity.", displayDate(state.sessionDate))}
-    <div class="stats">
-      <article class="stat-card"><div class="stat-label">${state.user.role === "student" ? "My attendance" : "Present on selected date"}</div><div class="stat-value">${state.user.role === "student" ? escapeHtml(students[0]?.attendance || "—") : present}</div><div class="stat-note">${escapeHtml(displayDate(state.sessionDate))}</div></article>
-      <article class="stat-card"><div class="stat-label">${state.user.role === "student" ? "My late marks" : "Late check-ins"}</div><div class="stat-value">${state.user.role === "student" ? (students[0]?.lates || 0) : late}</div><div class="stat-note">3 late marks count as 1 absence</div></article>
-      <article class="stat-card"><div class="stat-label">${state.user.role === "student" ? "My absences" : "Absent on selected date"}</div><div class="stat-value">${state.user.role === "student" ? (students[0]?.absences || 0) : absent}</div><div class="stat-note">${students.some((student) => student.dropped) ? "Dropped status reached at 3 absences" : "3 absences means dropped"}</div></article>
-      <article class="stat-card"><div class="stat-label">${state.user.role === "student" ? "My submissions" : "Assignments"}</div><div class="stat-value">${state.user.role === "student" ? `${submitted}/${assignments.length}` : assignments.length}</div><div class="stat-note">${state.user.role === "student" ? "Submitted reflections" : "Open the module to review work"}</div></article>
-    </div>
+  const role = state.user.role;
+  const firstName = state.user.fullName.trim().split(/\s+/)[0] || state.user.fullName;
+  const dashboardCopy = {
+    student: {
+      eyebrow: "Student dashboard",
+      title: `Welcome back, ${firstName}`,
+      description: "Keep track of your attendance, semester standing, and reflections."
+    },
+    facilitator: {
+      eyebrow: "Facilitator dashboard",
+      title: state.user.sectionName ? `${state.user.sectionName} at a glance` : "Section overview",
+      description: "Review your section's attendance and keep student work moving."
+    },
+    admin: {
+      eyebrow: "Administrator dashboard",
+      title: `Good day, ${firstName}`,
+      description: "Monitor attendance, organize your NSTP sections, and manage class activity."
+    }
+  }[role];
+  const shortcutsByRole = {
+    student: ["attendance", ...(state.user.canScan ? ["scanner"] : []), "assignments"],
+    facilitator: ["roster", "permissions", ...(state.user.sectionId ? ["scanner"] : [])],
+    admin: ["roster", "sections", "schedule", "scanner"]
+  };
+  const nav = portalNavigation();
+  const shortcuts = shortcutsByRole[role]
+    .map((view) => nav.find(([key]) => key === view))
+    .filter(Boolean);
+  const stats = role === "student" ? [
+    { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "primary" },
+    { label: "Late marks", value: student?.lates || 0, note: "3 late marks count as 1 absence", tone: "warning" },
+    { label: "Absences", value: student?.absences || 0, note: student?.dropped ? "Dropped status reached" : "3 absences means dropped", tone: "neutral" },
+    { label: "Reflections submitted", value: `${submitted}/${assignments.length}`, note: "Your assignment progress", tone: "neutral" }
+  ] : [
+    { label: "Present today", value: present, note: displayDate(state.sessionDate), tone: "primary" },
+    { label: "Late check-ins", value: late, note: "Recorded for this date", tone: "warning" },
+    { label: "Absent today", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : "Recorded for this date", tone: "neutral" },
+    { label: role === "admin" ? "Assignments posted" : "Assignments", value: assignments.length, note: role === "admin" ? "Available to students" : "Open the module to review", tone: "neutral" }
+  ];
+  main.innerHTML = `<section class="dashboard-hero" aria-labelledby="dashboard-title">
+      <div class="dashboard-intro"><div class="eyebrow">${escapeHtml(dashboardCopy.eyebrow)}</div><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
+      <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
+    </section>
+    <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     <section class="panel">
       <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div><button class="btn btn-secondary btn-small" id="open-attendance">View attendance</button></div>
       ${attendanceTable(students, state.user.role === "student")}
@@ -412,6 +450,9 @@ async function renderOverview(main) {
     </section>`;
   document.getElementById("open-attendance").addEventListener("click", () => switchView("attendance"));
   document.getElementById("open-assignments").addEventListener("click", () => switchView("assignments"));
+  document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
+    button.addEventListener("click", () => switchView(button.dataset.dashboardView));
+  });
 }
 
 function attendanceTable(students, own = false, allowVoid = false) {

@@ -262,7 +262,7 @@ function requireAttendanceScanner(req, res, next) {
 
 app.use("/api", (req, res, next) => {
   if (req.method === "GET" || req.path === "/setup" || req.path === "/login" ||
-      req.path === "/demo-login" || req.path === "/logout") {
+      req.path === "/signup" || req.path === "/demo-login" || req.path === "/logout") {
     return next();
   }
   if (!req.user) return res.status(401).json({ error: "Please sign in." });
@@ -312,6 +312,39 @@ app.post("/api/login", (req, res) => {
   }
   createSession(req, res, user.id);
   res.json({ ok: true });
+});
+
+app.post("/api/signup", (req, res) => {
+  const body = req.body || {};
+  const username = body.idNumber;
+  const password = body.password;
+  const fullName = fullNameFromParts(body);
+  const sectionId = Number(body.sectionId);
+  if (!validUsername(username) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
+    return res.status(400).json({
+      error: "Enter a valid student ID, first and last names, and a password of at least 10 characters. Middle initial and suffix are optional."
+    });
+  }
+  if (!Number.isInteger(sectionId) || !db.prepare("SELECT 1 FROM sections WHERE id = ?").get(sectionId)) {
+    return res.status(400).json({ error: "Choose an available section." });
+  }
+  if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())) {
+    return res.status(409).json({ error: "That student ID is already in use." });
+  }
+  const qrToken = crypto.randomBytes(24).toString("base64url");
+  try {
+    const result = db.prepare(`
+      INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
+      VALUES (?, ?, ?, 'student', ?, ?, ?)
+    `).run(username.trim(), fullName.trim(), hashPassword(password), sectionId, qrToken, databaseTimestamp());
+    createSession(req, res, Number(result.lastInsertRowid));
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return res.status(409).json({ error: "That student ID is already in use." });
+    }
+    throw error;
+  }
+  res.status(201).json({ ok: true });
 });
 
 app.post("/api/demo-login", (req, res) => {
@@ -466,6 +499,12 @@ app.get("/api/sections", requireAuth, (req, res) => {
     FROM sections LEFT JOIN users ON users.section_id = sections.id AND users.role = 'student'
     GROUP BY sections.id ORDER BY sections.name COLLATE NOCASE
   `).all());
+});
+
+app.get("/api/signup-options", (req, res) => {
+  res.json({
+    sections: db.prepare("SELECT id, name FROM sections ORDER BY name COLLATE NOCASE").all()
+  });
 });
 
 app.post("/api/sections", requireAdmin, (req, res) => {

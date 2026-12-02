@@ -260,9 +260,10 @@ function renderLogin() {
           <div id="login-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Sign in</button>
         </form>
+        <div class="account-prompt">Don't have an account? <button class="text-link" id="show-signup" type="button">Sign up</button></div>
         ${demoRoles.length ? `<div class="demo-login"><div><strong>Quick demo sign-in</strong><span>Demo sessions can change data in this installation. Do not use demo accounts with a live roster.</span></div><div class="demo-buttons">${demoRoles.map(([role, label]) => `<button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button">Continue as demo ${label}</button>`).join("")}</div><div id="demo-login-error" class="form-error"></div></div>` : ""}
         <div id="history-return-error" class="form-error" role="alert"></div>
-        <div class="auth-foot">Ask your NSTP administrator for an account.</div>
+        <div class="auth-foot">Student accounts can sign up here. Contact your NSTP administrator for staff access.</div>
       </div>
     </section>`;
   document.getElementById("login-form").addEventListener("submit", async (event) => {
@@ -280,6 +281,7 @@ function renderLogin() {
       error.textContent = errorText(failure);
     }
   });
+  document.getElementById("show-signup").addEventListener("click", () => renderSignup());
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     const buttons = [...document.querySelectorAll("[data-demo-role]")];
     buttons.forEach((item) => { item.disabled = true; });
@@ -295,6 +297,83 @@ function renderLogin() {
       document.getElementById("demo-login-error").textContent = errorText(error);
     }
   }));
+}
+
+async function renderSignup() {
+  appRoot.innerHTML = `
+    <section class="auth-wrap signin-wrap">
+      <div class="auth-card signup-card">
+        <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
+        <div class="eyebrow" style="margin-top:24px">Student registration</div>
+        <h1>Create your account</h1>
+        <p>Sign up as a student. Your student ID will be your username. Hyphens and other punctuation in names are supported.</p>
+        <form id="signup-form">
+          <div class="field-row">
+            <label class="field">First name<input name="firstName" required maxlength="80" autocomplete="given-name"></label>
+            <label class="field">Middle initial (optional)<input name="middleName" maxlength="20" autocomplete="additional-name"></label>
+          </div>
+          <div class="field-row">
+            <label class="field">Last name<input name="lastName" required maxlength="80" autocomplete="family-name"></label>
+            <label class="field">Suffix (optional)<input name="suffix" maxlength="20" autocomplete="honorific-suffix"></label>
+          </div>
+          <div class="field-row">
+            <label class="field">Student ID number<input name="idNumber" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]{3,40}" autocomplete="username"></label>
+            <label class="field">Section<select id="signup-section" name="sectionId" required><option value="">Loading sections…</option></select></label>
+          </div>
+          <div class="field-row">
+            <label class="field">Password<input id="signup-password" name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
+            <label class="field">Confirm password<input name="confirmPassword" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
+          </div>
+          <p class="subtle">Use at least 10 characters for your password. New accounts are active immediately.</p>
+          <div id="signup-error" class="form-error" role="alert"></div>
+          <button class="btn btn-primary btn-block" id="signup-submit" type="submit" disabled>Create student account</button>
+        </form>
+        <div class="account-prompt">Already have an account? <button class="text-link" id="show-login" type="button">Sign in</button></div>
+        <div class="auth-foot">For facilitator or administrator access, contact your NSTP administrator.</div>
+      </div>
+    </section>`;
+
+  const form = document.getElementById("signup-form");
+  const error = document.getElementById("signup-error");
+  const submit = document.getElementById("signup-submit");
+  document.getElementById("show-login").addEventListener("click", renderLogin);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    error.textContent = "";
+    if (values.password !== values.confirmPassword) {
+      error.textContent = "The passwords do not match.";
+      return;
+    }
+    delete values.confirmPassword;
+    submit.disabled = true;
+    try {
+      await request("/api/signup", { method: "POST", body: values });
+      sessionStorage.removeItem("nstp-require-login");
+      sessionStorage.removeItem("demo-session");
+      sessionStorage.removeItem("demo-session-role");
+      reloadApp();
+    } catch (failure) {
+      error.textContent = errorText(failure);
+      submit.disabled = false;
+    }
+  });
+
+  try {
+    const { sections } = await request("/api/signup-options");
+    const select = document.getElementById("signup-section");
+    if (!sections.length) {
+      select.innerHTML = `<option value="">No sections available</option>`;
+      error.textContent = "Student sign-up is unavailable until an administrator creates a section.";
+      return;
+    }
+    select.innerHTML = `<option value="">Choose your section</option>${sections.map((section) =>
+      `<option value="${Number(section.id)}">${escapeHtml(section.name)}</option>`
+    ).join("")}`;
+    submit.disabled = false;
+  } catch (failure) {
+    error.textContent = errorText(failure);
+  }
 }
 
 function portalNavigation() {

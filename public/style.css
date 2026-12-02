@@ -28,6 +28,11 @@ button { cursor: pointer; }
 .auth-card { width: min(100%, 430px); padding: 38px; border: 1px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 20px 60px #1937290d; }
 .brand-mark { display: grid; width: 48px; height: 48px; place-items: center; border-radius: 15px; color: white; background: var(--green); font-size: 15px; font-weight: 800; letter-spacing: .06em; }
 .signin-logo { display: block; width: 88px; height: 88px; border-radius: 50%; object-fit: contain; background: white; }
+.signup-card { width: min(100%, 560px); }
+.account-prompt { margin-top: 16px; color: var(--muted); text-align: center; font-size: 12px; }
+.text-link { padding: 0; border: 0; color: var(--green); background: transparent; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.text-link:hover { color: var(--green-dark); }
+.text-link:focus-visible { outline: 2px solid #5c9474; outline-offset: 3px; }
 .auth-card h1 { margin: 24px 0 8px; font: 800 29px/1.15 "Segoe UI", Arial, sans-serif; letter-spacing: -.04em; }
 .auth-card p, .subtle { color: var(--muted); line-height: 1.55; }
 .auth-card form { margin-top: 26px; }

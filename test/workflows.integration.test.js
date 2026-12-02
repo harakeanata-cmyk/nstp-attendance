@@ -137,6 +137,41 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const sectionB = (await admin.request("/api/sections", {
     method: "POST", body: { name: "Section B" }
   })).data;
+  const signupOptions = await createClient(baseUrl).request("/api/signup-options");
+  assert.equal(signupOptions.status, 200, signupOptions.data.error);
+  assert.deepEqual(signupOptions.data.sections.map((section) => section.name), ["Section A", "Section B"]);
+  const signupClient = createClient(baseUrl);
+  const signup = await signupClient.request("/api/signup", {
+    method: "POST",
+    body: {
+      idNumber: "student.signup",
+      firstName: "Kari-an",
+      middleName: "M.",
+      lastName: "O'Neil",
+      suffix: "Jr.",
+      password: "StudentPass123!",
+      sectionId: sectionB.id,
+      role: "admin"
+    }
+  });
+  assert.equal(signup.status, 201, signup.data.error);
+  const signupSession = await signupClient.request("/api/me");
+  assert.equal(signupSession.status, 200, signupSession.data.error);
+  assert.equal(signupSession.data.user.role, "student");
+  assert.equal(signupSession.data.user.fullName, "Kari-an M. O'Neil Jr.");
+  assert.equal(signupSession.data.user.sectionId, sectionB.id);
+  const duplicateSignup = await createClient(baseUrl).request("/api/signup", {
+    method: "POST",
+    body: {
+      idNumber: "STUDENT.SIGNUP",
+      firstName: "Another",
+      lastName: "Student",
+      password: "StudentPass123!",
+      sectionId: sectionB.id
+    }
+  });
+  assert.equal(duplicateSignup.status, 409);
+
   const additionalAdmin = await admin.request("/api/users", {
     method: "POST",
     body: {
@@ -523,7 +558,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   );
   const adminAttendance = await admin.request(`/api/attendance?date=${sessionDate}`);
   assert.equal(adminAttendance.data.canVoidSection, true);
-  assert.equal(adminAttendance.data.students.length, 3);
+  assert.equal(adminAttendance.data.students.length, 4);
   const voidedStudent = adminAttendance.data.students.find((student) => student.user_id === studentA.id);
   assert.equal(voidedStudent.attendance, "voided");
   const semesterReport = await admin.request("/api/attendance/semester");

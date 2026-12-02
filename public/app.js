@@ -310,7 +310,7 @@ function renderSignup() {
         <form id="signup-form">
           <div class="field-row">
             <label class="field">First name<input name="firstName" required maxlength="80" autocomplete="given-name"></label>
-            <label class="field">Middle initial (optional)<input name="middleName" maxlength="20" autocomplete="additional-name"></label>
+            <label class="field">Middle initial<input name="middleName" maxlength="20" autocomplete="additional-name"></label>
           </div>
           <div class="field-row">
             <label class="field">Last name<input name="lastName" required maxlength="80" autocomplete="family-name"></label>

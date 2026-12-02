@@ -416,7 +416,7 @@ async function renderOverview(main) {
 
 function attendanceTable(students, own = false, allowVoid = false) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
-  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Institutional email</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr>${own ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>` : `<td><span class="person">${escapeHtml(student.full_name)}</span></td>`}
       <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
@@ -434,7 +434,7 @@ function scannerAttendees(attendance, isStudentScanner) {
 
 function scannerAttendeeTable(students) {
   if (!students.length) return `<div class="empty">No students are marked present or late for this date.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th></tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th></tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
       <td>${escapeHtml(student.section_name || "—")}</td>
       <td>${semesterLabel(student.semester)}</td>
@@ -444,7 +444,7 @@ function scannerAttendeeTable(students) {
 
 function semesterAttendanceTable(students) {
   if (!students.length) return `<div class="empty">No student accounts are available for this attendance report.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Sessions counted</th><th>Present</th><th>Late</th><th>Absences</th><th>Attendance rate</th><th>Semester standing</th></tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Sessions counted</th><th>Present</th><th>Late</th><th>Absences</th><th>Attendance rate</th><th>Semester standing</th></tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
       <td>${escapeHtml(student.section_name || "—")}</td>
       <td>${Number(student.sessions_counted || 0)}</td><td>${Number(student.present || 0)}</td><td>${Number(student.late || 0)}</td>
@@ -480,7 +480,7 @@ async function renderAttendance(main) {
   ]);
   const own = state.user.role === "student";
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
-    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this email to an authorized scanner.</p></div></div>
+    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
       <div class="code-grid">
         <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">Download QR</a></div>
         <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">Download barcode</a></div>
@@ -838,7 +838,7 @@ async function renderScannerPermissions(main) {
         ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign your section from the People page.</div>`
         : `<div class="panel-head"><div><h2>${escapeHtml(data.section.name)}</h2><p>One student can hold scanner permission for this section at a time. Permission stays active until revoked.</p></div></div>
           ${data.permission
-            ? `<div class="permission-summary"><div><span class="badge submitted">Scanner authorized</span><div class="person" style="margin-top:9px">${escapeHtml(data.permission.full_name)}</div><div class="cell-sub">Institutional email: ${escapeHtml(data.permission.username)} · granted ${escapeHtml(displayDate(data.permission.granted_at.slice(0, 10)))}</div></div><button class="btn btn-danger btn-small" id="revoke-scanner">Revoke access</button></div>`
+            ? `<div class="permission-summary"><div><span class="badge submitted">Scanner authorized</span><div class="person" style="margin-top:9px">${escapeHtml(data.permission.full_name)}</div><div class="cell-sub">Email / username: ${escapeHtml(data.permission.username)} · granted ${escapeHtml(displayDate(data.permission.granted_at.slice(0, 10)))}</div></div><button class="btn btn-danger btn-small" id="revoke-scanner">Revoke access</button></div>`
             : data.students.length
               ? `<form id="grant-scanner-form"><div class="field"><label for="scanner-student">Choose one student in your section</label><select id="scanner-student" name="studentId" required>${data.students.map((student) => `<option value="${student.id}">${escapeHtml(student.full_name)} — ${escapeHtml(student.username)}</option>`).join("")}</select></div><button class="btn btn-primary" type="submit">Grant scanner permission</button></form>`
               : `<div class="empty">There are no students in this section yet.</div>`
@@ -953,11 +953,11 @@ async function renderRoster(main) {
       ${!sectionAssigned
         ? `<div class="empty">Ask an admin to assign your facilitator account to a section before assigning students.</div>`
         : unassignedStudents.length
-          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Action</th></tr></thead><tbody>${unassignedRows}</tbody></table></div>`
+          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Action</th></tr></thead><tbody>${unassignedRows}</tbody></table></div>`
           : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>Institutional email</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
+  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
     <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
       ${accountForm}
@@ -1023,7 +1023,7 @@ async function renderRoster(main) {
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
     const studentNumber = button.dataset.codeUsername;
-    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Institutional email: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">Download QR</a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">Download barcode</a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
+    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Email / username: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">Download QR</a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">Download barcode</a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
     document.getElementById("close-codes").addEventListener("click", () => document.getElementById("qr-modal-root").innerHTML = "");
     document.getElementById("code-backdrop").addEventListener("click", (event) => {
       if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
@@ -1112,7 +1112,7 @@ async function showSubmissions(id, title) {
   try {
     const submissions = await request(`/api/assignments/${encodeURIComponent(id)}/submissions`);
     const modal = root.firstElementChild;
-    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="table-wrap" style="max-height:55vh;margin:16px 0"><table><thead><tr><th>Student</th><th>Institutional email</th><th>Section</th><th>Submitted</th><th>Response</th></tr></thead><tbody>${submissions.map((item) => `<tr><td class="person">${escapeHtml(item.full_name)}</td><td>${escapeHtml(item.username)}</td><td>${escapeHtml(item.section_name || "—")}</td><td>${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</td><td style="white-space:normal;min-width:220px">${escapeHtml(item.content)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No submissions yet.</div>`;
+    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="table-wrap" style="max-height:55vh;margin:16px 0"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Submitted</th><th>Response</th></tr></thead><tbody>${submissions.map((item) => `<tr><td class="person">${escapeHtml(item.full_name)}</td><td>${escapeHtml(item.username)}</td><td>${escapeHtml(item.section_name || "—")}</td><td>${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</td><td style="white-space:normal;min-width:220px">${escapeHtml(item.content)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No submissions yet.</div>`;
   } catch (error) {
     root.querySelector(".loading").textContent = errorText(error);
   }

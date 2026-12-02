@@ -315,7 +315,7 @@ async function renderPortal() {
   if (!nav.some(([view]) => view === state.activeView)) state.activeView = "overview";
   appRoot.innerHTML = `
     <header class="topbar">
-      <div class="brand"><div class="brand-mark">NSTP</div><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
+      <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
       <div class="account"><div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
     </header>
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}

@@ -9,6 +9,7 @@ const state = {
   activeView: "overview",
   activeSubmissionTab: "assignments",
   studentReportId: null,
+  studentReportReturnView: null,
   scanner: null,
   demoAccountsAvailable: {},
   demoSessionRole: ""
@@ -429,6 +430,14 @@ function heading(title, description, eyebrow = "NSTP attendance") {
   return `<div class="page-heading"><div><div class="eyebrow">${escapeHtml(eyebrow)}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div></div>`;
 }
 
+function bindStudentReportLinks(container) {
+  container.querySelectorAll("[data-student-report]").forEach((button) => button.addEventListener("click", async () => {
+    state.studentReportId = Number(button.dataset.studentReport);
+    state.studentReportReturnView = state.activeView;
+    await switchView("student-report");
+  }));
+}
+
 async function renderOverview(main) {
   const attendance = await request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`);
   const assignments = await request("/api/assignments");
@@ -494,12 +503,18 @@ async function renderOverview(main) {
   document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.dashboardView));
   });
+  bindStudentReportLinks(main);
 }
 
 function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
+  const canOpenStudentReport = !own && ["admin", "facilitator"].includes(state.user.role);
   return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
-    <tr>${own ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>` : `<td><span class="person">${escapeHtml(student.full_name)}</span></td>`}
+    <tr>${own
+      ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>`
+      : `<td>${canOpenStudentReport
+        ? `<button type="button" class="student-profile-link" data-student-report="${Number(student.user_id)}">${escapeHtml(student.full_name)}</button>`
+        : `<span class="person">${escapeHtml(student.full_name)}</span>`}</td>`}
       <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
       <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(student.dropped ? "Dropped" : student.attendance)}</span></td>
@@ -630,6 +645,7 @@ async function renderAttendance(main) {
     </div>
       <div id="semester-report-error" class="form-error"></div><div id="semester-report-table">${semesterAttendanceTable(semester.students)}</div>
     </section>`;
+  bindStudentReportLinks(main);
   let selectedSemester = semester.semester;
   const semesterSelect = document.getElementById("semester-select");
   semesterSelect.addEventListener("change", async () => {
@@ -727,7 +743,10 @@ async function switchView(view, { updateHistory = true } = {}) {
   }
   await releaseCameraScanner();
   state.activeView = view;
-  if (view !== "student-report") state.studentReportId = null;
+  if (view !== "student-report") {
+    state.studentReportId = null;
+    state.studentReportReturnView = null;
+  }
   if (updateHistory) {
     window.history.pushState(
       { view },
@@ -1234,10 +1253,7 @@ async function renderRoster(main) {
       await renderRoster(main);
     } catch (failure) { error.textContent = errorText(failure); }
   });
-  document.querySelectorAll("[data-student-report]").forEach((button) => button.addEventListener("click", async () => {
-    state.studentReportId = Number(button.dataset.studentReport);
-    await switchView("student-report");
-  }));
+  bindStudentReportLinks(main);
   document.querySelectorAll("[data-code-user]").forEach((button) => button.addEventListener("click", () => {
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
@@ -1253,13 +1269,17 @@ async function renderRoster(main) {
 async function renderStudentReport(main) {
   const report = await request(`/api/users/${encodeURIComponent(state.studentReportId)}/report`);
   const student = report.student;
+  const returnView = state.studentReportReturnView || "roster";
+  const returnLabel = returnView === "overview" ? "Overview" :
+    returnView === "attendance" ? "Attendance" :
+      state.user.role === "admin" ? "People" : "My section";
   const present = report.records.filter((record) => !record.voided_at && record.status === "present").length;
   const late = report.records.filter((record) => !record.voided_at && record.status === "late").length;
   const voided = report.records.filter((record) => record.voided_at).length;
-  main.innerHTML = `${heading("Student attendance report", `${student.program} · ${student.section_name || "No section"} · ${student.username}`, "Student report")}
+  main.innerHTML = `${heading("Student profile", `${student.program} · ${student.section_name || "No section"} · ${student.username}`, "Student report")}
     <section class="panel">
       <div class="panel-head"><div><h2>${escapeHtml(student.full_name)}</h2><p>Enrolled ${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</p></div>
-        <button class="btn btn-secondary btn-small" id="back-to-roster">Back to ${state.user.role === "admin" ? "People" : "My section"}</button>
+        <button class="btn btn-secondary btn-small" id="back-to-roster">Back to ${escapeHtml(returnLabel)}</button>
       </div>
       <div class="stats">
         <article class="stat-card stat-card-primary"><div class="stat-label">Present</div><div class="stat-value">${present}</div></article>
@@ -1268,12 +1288,12 @@ async function renderStudentReport(main) {
         <article class="stat-card"><div class="stat-label">Recorded sessions</div><div class="stat-value">${report.records.length}</div></article>
       </div>
       <h2>Attendance history</h2>
-      ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Program</th><th>Semester</th><th>Mark</th><th>IN</th><th>OUT</th></tr></thead><tbody>${report.records.map((record) => {
+      ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th></tr></thead><tbody>${report.records.map((record) => {
     const mark = record.voided_at ? "voided" : record.status;
-    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td>${escapeHtml(student.program)}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td></tr>`;
+    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.section_name || "—")}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td><td>${Number(record.lates || 0)}</td><td>${Number(record.absences || 0)}</td></tr>`;
   }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}
     </section>`;
-  document.getElementById("back-to-roster").addEventListener("click", () => switchView("roster"));
+  document.getElementById("back-to-roster").addEventListener("click", () => switchView(returnView));
 }
 
 async function renderSections(main) {

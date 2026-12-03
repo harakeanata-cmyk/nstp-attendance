@@ -842,7 +842,22 @@ app.get("/api/users/:id/report", requireAuth, (req, res) => {
     SELECT session_date, semester, check_in, check_out, status, voided_at
     FROM attendance WHERE user_id = ? ORDER BY session_date DESC
   `).all(studentId);
-  res.json({ student, records });
+  const enrolledDate = new Intl.DateTimeFormat("en-CA", { timeZone })
+    .format(new Date(`${student.created_at.replace(" ", "T")}Z`));
+  const today = sessionDateAndClock().date;
+  const history = [];
+  const standingsByDate = new Map();
+  for (const record of [...records].sort((a, b) => a.session_date.localeCompare(b.session_date))) {
+    if (!record.voided_at && ["present", "late"].includes(record.status)) history.push(record);
+    standingsByDate.set(
+      record.session_date,
+      calculateStanding(enrolledDate, record.session_date, today, history)
+    );
+  }
+  res.json({
+    student,
+    records: records.map((record) => ({ ...record, ...standingsByDate.get(record.session_date) }))
+  });
 });
 
 app.post("/api/users", requireAuth, (req, res) => {

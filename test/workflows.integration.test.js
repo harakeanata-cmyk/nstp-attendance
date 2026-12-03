@@ -751,6 +751,13 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   });
   assert.equal(classmateScan.status, 200, classmateScan.data.error);
   assert.equal(classmateScan.data.studentId, classmate.id);
+  const classmateReport = await facilitatorClient.request(`/api/users/${classmate.id}/report`);
+  assert.equal(classmateReport.status, 200, classmateReport.data.error);
+  const classmateSessionRecord = classmateReport.data.records.find((record) => record.session_date === sessionDate);
+  assert.equal(classmateSessionRecord.semester, 2);
+  assert.equal(classmateSessionRecord.status, "present");
+  assert.equal(classmateSessionRecord.lates, 0);
+  assert.equal(classmateSessionRecord.absences, 0);
   const classmateVoidRequest = await studentClient.request(`/api/attendance/${classmate.id}/void-request`, {
     method: "POST", body: { date: sessionDate }
   });

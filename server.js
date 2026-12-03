@@ -155,6 +155,7 @@ const schema = `
     instructions TEXT NOT NULL,
     open_date TEXT,
     due_date TEXT,
+    section_id INTEGER REFERENCES sections(id),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
   CREATE TABLE IF NOT EXISTS submissions (
@@ -1519,14 +1520,32 @@ app.get("/api/barcode/:userId", requireAuth, requireStudentCodeAccess, asyncRout
 }));
 
 app.get("/api/assignments", requireAuth, (req, res) => {
-  const rows = req.user.role === "admin"
-    ? db.prepare(`
+  let rows;
+  if (req.user.role === "admin") {
+    rows = db.prepare(`
       SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
-             assignments.due_date, assignments.created_at, COUNT(submissions.id) AS submission_count
-      FROM assignments LEFT JOIN submissions ON submissions.assignment_id = assignments.id
+             assignments.due_date, assignments.created_at, sections.name AS section_name,
+             COUNT(submissions.id) AS submission_count
+      FROM assignments LEFT JOIN sections ON sections.id = assignments.section_id
+      LEFT JOIN submissions ON submissions.assignment_id = assignments.id
       GROUP BY assignments.id ORDER BY assignments.created_at DESC
     `).all()
-    : db.prepare(`
+  } else if (req.user.role === "facilitator") {
+    const sectionId = req.user.sectionId || -1;
+    rows = db.prepare(`
+      SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
+             assignments.due_date, assignments.created_at, sections.name AS section_name,
+             COUNT(users.id) AS submission_count
+      FROM assignments
+      LEFT JOIN sections ON sections.id = assignments.section_id
+      LEFT JOIN submissions ON submissions.assignment_id = assignments.id
+      LEFT JOIN users ON users.id = submissions.user_id AND users.section_id = ?
+      WHERE assignments.section_id IS NULL OR assignments.section_id = ?
+      GROUP BY assignments.id ORDER BY assignments.created_at DESC
+    `).all(sectionId, sectionId)
+  } else {
+    const sectionId = req.user.sectionId || -1;
+    rows = db.prepare(`
       SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
              assignments.due_date, submissions.content AS submission, submissions.submitted_at,
              latest_submission.id AS submission_id
@@ -1537,8 +1556,10 @@ app.get("/api/assignments", requireAuth, (req, res) => {
           SELECT MAX(id) FROM submission_history
           WHERE assignment_id = assignments.id AND user_id = ?
         )
+      WHERE assignments.section_id IS NULL OR assignments.section_id = ?
       ORDER BY assignments.created_at DESC
-    `).all(req.user.id, req.user.id);
+    `).all(req.user.id, req.user.id, sectionId);
+  }
   res.json(rows.map((item) => ({
     ...item,
     files: getFileLinks(`
@@ -1558,7 +1579,15 @@ app.get("/api/assignments", requireAuth, (req, res) => {
   })));
 });
 
-app.post("/api/assignments", requireAdmin, upload.array("files", 3), (req, res) => {
+app.post("/api/assignments", requireAuth, upload.array("files", 3), (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    removeUploadedFiles(req.files);
+    return res.status(403).json({ error: "Only admins and facilitators may post assignments." });
+  }
+  if (req.user.role === "facilitator" && !req.user.sectionId) {
+    removeUploadedFiles(req.files);
+    return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section before posting activities." });
+  }
   const { title, instructions, openDate, dueDate } = req.body || {};
   if (typeof title !== "string" || title.trim().length < 1 || title.trim().length > 120 ||
       typeof instructions !== "string" || instructions.trim().length < 1 || instructions.trim().length > 5000 ||
@@ -1572,9 +1601,16 @@ app.post("/api/assignments", requireAdmin, upload.array("files", 3), (req, res) 
     return res.status(400).json({ error: "One or more attachments do not match their file type." });
   }
   const result = db.prepare(`
-    INSERT INTO assignments (title, instructions, open_date, due_date, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(title.trim(), instructions.trim(), openDate || null, dueDate || null, databaseTimestamp());
+    INSERT INTO assignments (title, instructions, open_date, due_date, section_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    title.trim(),
+    instructions.trim(),
+    openDate || null,
+    dueDate || null,
+    req.user.role === "facilitator" ? req.user.sectionId : null,
+    databaseTimestamp()
+  );
   const fileIds = saveUploadedFiles(req.files, req.user.id);
   fileIds.forEach((fileId) => db.prepare(
     "INSERT INTO assignment_files (assignment_id, file_id) VALUES (?, ?)"
@@ -1593,9 +1629,13 @@ app.post("/api/assignments/:id/submissions", upload.array("files", 3), (req, res
     removeUploadedFiles(req.files);
     return res.status(400).json({ error: "A response of 1–10,000 characters is required." });
   }
-  const assignment = db.prepare("SELECT open_date, due_date FROM assignments WHERE id = ?").get(assignmentId);
+  const assignment = db.prepare("SELECT open_date, due_date, section_id FROM assignments WHERE id = ?").get(assignmentId);
   const today = sessionDateAndClock().date;
   if (!assignment) {
+    removeUploadedFiles(req.files);
+    return res.status(404).json({ error: "Assignment not found." });
+  }
+  if (assignment.section_id && assignment.section_id !== req.user.sectionId) {
     removeUploadedFiles(req.files);
     return res.status(404).json({ error: "Assignment not found." });
   }
@@ -1632,8 +1672,14 @@ app.get("/api/assignments/:id/submissions", requireAuth, (req, res) => {
     return res.status(403).json({ error: "Staff access is required to review submissions." });
   }
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || !db.prepare("SELECT 1 FROM assignments WHERE id = ?").get(id)) {
+  const assignment = Number.isInteger(id)
+    ? db.prepare("SELECT section_id FROM assignments WHERE id = ?").get(id)
+    : null;
+  if (!assignment) {
     return res.status(404).json({ error: "Assignment not found." });
+  }
+  if (req.user.role === "facilitator" && assignment.section_id && assignment.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can review assignments only for your assigned section." });
   }
   let sectionFilter = "";
   const parameters = [id];
@@ -1663,7 +1709,10 @@ app.get("/api/assignments/:id/submissions", requireAuth, (req, res) => {
 app.get("/api/assignments/:id/history", requireAuth, (req, res) => {
   if (req.user.role !== "student") return res.status(403).json({ error: "Student access is required." });
   const assignmentId = Number(req.params.id);
-  if (!Number.isInteger(assignmentId) || !db.prepare("SELECT 1 FROM assignments WHERE id = ?").get(assignmentId)) {
+  const assignment = Number.isInteger(assignmentId)
+    ? db.prepare("SELECT section_id FROM assignments WHERE id = ?").get(assignmentId)
+    : null;
+  if (!assignment || (assignment.section_id && assignment.section_id !== req.user.sectionId)) {
     return res.status(404).json({ error: "Assignment not found." });
   }
   const rows = db.prepare(`
@@ -1685,7 +1734,11 @@ app.get("/api/files/:id", requireAuth, (req, res) => {
   const fileId = Number(req.params.id);
   const file = db.prepare("SELECT * FROM stored_files WHERE id = ?").get(fileId);
   if (!file) return res.status(404).json({ error: "Attachment not found." });
-  const assignmentFile = db.prepare("SELECT 1 FROM assignment_files WHERE file_id = ?").get(fileId);
+  const assignmentFile = db.prepare(`
+    SELECT assignments.section_id
+    FROM assignment_files JOIN assignments ON assignments.id = assignment_files.assignment_id
+    WHERE assignment_files.file_id = ?
+  `).get(fileId);
   const submissionOwner = db.prepare(`
     SELECT users.id, users.section_id FROM submission_files
     JOIN submission_history ON submission_history.id = submission_files.submission_id
@@ -1708,7 +1761,12 @@ app.get("/api/files/:id", requireAuth, (req, res) => {
     (req.user.role === "facilitator" && req.user.sectionId === excuseOwner.section_id) ||
     (req.user.role === "student" && req.user.id === excuseOwner.id)
   );
-  if (!assignmentFile && !canAccessSubmission && !canAccessExcuse) {
+  const canAccessAssignment = assignmentFile && (
+    req.user.role === "admin" ||
+    assignmentFile.section_id === null ||
+    assignmentFile.section_id === req.user.sectionId
+  );
+  if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse) {
     return res.status(403).json({ error: "You cannot access this attachment." });
   }
   const filePath = path.join(uploadDirectory, file.storage_name);
@@ -1856,6 +1914,9 @@ async function start() {
   );
   if (!assignmentColumns.has("open_date")) {
     sqlDatabase.exec("ALTER TABLE assignments ADD COLUMN open_date TEXT");
+  }
+  if (!assignmentColumns.has("section_id")) {
+    sqlDatabase.exec("ALTER TABLE assignments ADD COLUMN section_id INTEGER REFERENCES sections(id)");
   }
   const scheduleColumns = new Set(
     sqlDatabase.exec("PRAGMA table_info(session_schedules)")[0].values.map((column) => column[1])

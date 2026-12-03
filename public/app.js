@@ -1477,16 +1477,28 @@ async function renderSubmissions(main) {
 async function renderAssignments(main) {
   const assignments = await request("/api/assignments");
   const admin = state.user.role === "admin";
-  main.innerHTML = `<div class="submission-section-heading"><h2>Assignments & reflections</h2><p>${admin ? "Post prompts, track submissions, and review student responses." : "Read each prompt and submit your written assignment or reflection."}</p></div>
-    ${admin ? `<section class="panel"><div class="panel-head"><div><h2>Post an assignment</h2><p>Students can revise until the close date; previous submissions are retained.</p></div></div>
-      <form id="assignment-form"><div class="field"><label>Title</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div>
+  const facilitator = state.user.role === "facilitator";
+  const staff = admin || facilitator;
+  const sectionMissing = facilitator && !state.user.sectionId;
+  const sectionMessage = "An admin must assign your facilitator account to a section before you can post activities.";
+  const sectionForm = staff
+    ? sectionMissing
+      ? `<section class="panel"><p class="form-error" role="alert">${sectionMessage}</p></section>`
+      : `<section class="panel"><div class="panel-head"><div><h2>${facilitator ? "Post an activity" : "Post an assignment"}</h2><p>${facilitator ? "Students in your assigned section can view this activity and submit a response." : "Students can revise until the close date; previous submissions are retained."}</p></div></div>
+      <form id="assignment-form"><div class="field"><label>${facilitator ? "Activity title" : "Title"}</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div>
         <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date"></label><label class="field">Closes on (optional)<input name="dueDate" type="date"></label></div>
-        <div class="field"><label>Assignment attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
-        <div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">Post assignment</button></form>
-    </section>` : ""}
-    <section class="assignment-list">${assignments.length ? assignments.map((item) => renderAssignmentCard(item, admin)).join("") : `<div class="panel empty">No assignments have been posted yet.</div>`}</section>`;
-  if (admin) {
-    document.getElementById("assignment-form").addEventListener("submit", async (event) => {
+        <div class="field"><label>${facilitator ? "Activity" : "Assignment"} attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+        <div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">${facilitator ? "Post activity" : "Post assignment"}</button></form>
+    </section>`
+    : "";
+  const emptyAssignments = facilitator
+    ? "No activities or assignments are available for your section yet."
+    : "No assignments have been posted yet.";
+  main.innerHTML = `<div class="submission-section-heading"><h2>${facilitator ? "Activities & assignments" : "Assignments & reflections"}</h2><p>${admin ? "Post prompts, track submissions, and review student responses." : facilitator ? "Post activities for students in your section and review their submissions." : "Read each prompt and submit your written assignment or reflection."}</p></div>
+    ${sectionForm}
+    <section class="assignment-list">${assignments.length ? assignments.map((item) => renderAssignmentCard(item, staff, facilitator)).join("") : `<div class="panel empty">${emptyAssignments}</div>`}</section>`;
+  if (staff) {
+    document.getElementById("assignment-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const values = new FormData(event.currentTarget);
       try {
@@ -1590,9 +1602,12 @@ function formatFileSize(size) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-function renderAssignmentCard(item, admin) {
+function renderAssignmentCard(item, staff, facilitator) {
   const dateRange = `${item.open_date ? `Opens ${escapeHtml(displayDate(item.open_date))}` : "Open now"} · ${item.due_date ? `Closes ${escapeHtml(displayDate(item.due_date))}` : "No closing date"}`;
-  if (admin) return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${dateRange} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}</div>${attachmentLinks(item.files)}<button class="btn btn-secondary btn-small" style="margin-top:12px" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">Review submissions & history</button></article>`;
+  if (staff) {
+    const audience = item.section_name ? escapeHtml(item.section_name) : facilitator ? "All sections" : "";
+    return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${dateRange} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}${audience ? ` · ${audience}` : ""}</div>${attachmentLinks(item.files)}<button class="btn btn-secondary btn-small" style="margin-top:12px" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">Review submissions & history</button></article>`;
+  }
   const submitted = Boolean(item.submission);
   const unopened = item.open_date && state.today < item.open_date;
   const expired = item.due_date && state.today > item.due_date;

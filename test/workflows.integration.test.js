@@ -439,6 +439,17 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "PATCH", body: { sectionId: sectionA.id }
   });
   assert.equal(reassigned.status, 200, reassigned.data.error);
+  const secondFacilitator = (await admin.request("/api/users", {
+    method: "POST",
+    body: {
+      email: "other.facilitator@nstp.edu",
+      firstName: "Other",
+      lastName: "Facilitator",
+      password: "Facilitator123!",
+      role: "facilitator",
+      sectionId: sectionB.id
+    }
+  })).data;
 
   const studentA = (await admin.request("/api/users", {
     method: "POST",
@@ -489,6 +500,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const facilitatorClient = createClient(baseUrl);
   const facilitatorSession = await signIn(facilitatorClient, "test.facilitator@nstp.edu", "Facilitator123!");
   assert.equal(facilitatorSession.sectionId, sectionA.id);
+  const secondFacilitatorClient = createClient(baseUrl);
+  await signIn(secondFacilitatorClient, "other.facilitator@nstp.edu", "Facilitator123!");
   const facilitatorRoster = await facilitatorClient.request("/api/users");
   assert.deepEqual(facilitatorRoster.data.map((user) => user.username), ["test.studenta@nstp.edu"]);
 
@@ -801,6 +814,47 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(reviewedSubmissions.data[0].full_name, "Test Student A");
   assert.equal(reviewedSubmissions.data[0].username, "test.studenta@nstp.edu");
   assert.equal(reviewedSubmissions.data[0].section_name, "Section A");
+
+  const activityForm = new FormData();
+  activityForm.append("title", "Section A activity");
+  activityForm.append("instructions", "Complete this activity for Section A.");
+  activityForm.append("files", new Blob(["%PDF-1.4\nactivity prompt"], { type: "application/pdf" }), "activity.pdf");
+  const activity = await facilitatorClient.request("/api/assignments", {
+    method: "POST",
+    body: activityForm
+  });
+  assert.equal(activity.status, 201, activity.data.error);
+  const facilitatorAssignments = await facilitatorClient.request("/api/assignments");
+  assert.ok(facilitatorAssignments.data.some((item) => item.id === activity.data.id && item.section_name === "Section A"));
+  const activityFileUrl = facilitatorAssignments.data.find((item) => item.id === activity.data.id).files[0].url;
+  assert.equal((await studentClient.requestAsset(activityFileUrl)).status, 200);
+  assert.equal((await studentBClient.requestAsset(activityFileUrl)).status, 403);
+  const studentAActivities = await studentClient.request("/api/assignments");
+  assert.ok(studentAActivities.data.some((item) => item.id === activity.data.id));
+  assert.ok(studentAActivities.data.some((item) => item.id === assignment.data.id));
+  const studentBActivities = await studentBClient.request("/api/assignments");
+  assert.ok(!studentBActivities.data.some((item) => item.id === activity.data.id));
+  assert.ok(studentBActivities.data.some((item) => item.id === assignment.data.id));
+  const outOfSectionSubmissionForm = new FormData();
+  outOfSectionSubmissionForm.append("content", "This should not be accepted.");
+  const outOfSectionSubmission = await studentBClient.request(`/api/assignments/${activity.data.id}/submissions`, {
+    method: "POST",
+    body: outOfSectionSubmissionForm
+  });
+  assert.equal(outOfSectionSubmission.status, 404);
+  const outOfSectionHistory = await studentBClient.request(`/api/assignments/${activity.data.id}/history`);
+  assert.equal(outOfSectionHistory.status, 404);
+  const activitySubmission = await studentClient.request(`/api/assignments/${activity.data.id}/submissions`, {
+    method: "POST",
+    body: { content: "Completed the Section A activity." }
+  });
+  assert.equal(activitySubmission.status, 200, activitySubmission.data.error);
+  const activityReviews = await facilitatorClient.request(`/api/assignments/${activity.data.id}/submissions`);
+  assert.equal(activityReviews.status, 200);
+  assert.equal(activityReviews.data.length, 1);
+  assert.equal(activityReviews.data[0].full_name, "Test Student A");
+  const otherSectionReview = await secondFacilitatorClient.request(`/api/assignments/${activity.data.id}/submissions`);
+  assert.equal(otherSectionReview.status, 403);
 
   const excuseLetter = new FormData();
   excuseLetter.append("sessionDate", "2026-12-04");

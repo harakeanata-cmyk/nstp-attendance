@@ -1423,14 +1423,33 @@ async function renderRoster(main) {
 }
 
 async function renderSections(main) {
-  const sections = await request("/api/sections");
+  const [sections, users] = await Promise.all([
+    request("/api/sections"),
+    request("/api/users")
+  ]);
+  const facilitators = users.filter((user) => user.role === "facilitator");
   main.innerHTML = `${heading("Sections", "Add as many NSTP sections as you need; there is no 22-section limit.", "Class setup")}
     <section class="panel"><div class="panel-head"><div><h2>Create a section</h2><p>Section names must be unique.</p></div></div>
       <form id="section-form" class="toolbar"><input class="date-input" style="width:min(100%,320px)" name="name" maxlength="80" placeholder="e.g. NSTP 1 - Section A" required><button class="btn btn-primary" type="submit">Add section</button></form>
       <div id="section-error" class="form-error"></div>
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"}</p></div></div>
-      ${sections.length ? `<div class="section-grid">${sections.map((section) => `<article class="section-card"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span></article>`).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
+    <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Assign facilitators below; an existing assignment will move to the selected section.</p></div></div>
+      ${sections.length ? `<div class="section-grid">${sections.map((section) => {
+    const assignedFacilitators = facilitators.filter((facilitator) => facilitator.section_id === section.id);
+    const facilitatorOptions = facilitators.map((facilitator) => `<option value="${facilitator.id}">${escapeHtml(facilitator.full_name)} · ${facilitator.section_name ? `currently ${escapeHtml(facilitator.section_name)}` : "unassigned"}</option>`).join("");
+    const assignmentControl = facilitators.length
+      ? `<form class="section-facilitator-form" data-section-facilitator="${section.id}">
+          <label for="section-facilitator-${section.id}">Assign facilitator</label>
+          <select id="section-facilitator-${section.id}" name="facilitatorId" required><option value="" disabled selected>Select a facilitator</option>${facilitatorOptions}</select>
+          <button class="btn btn-secondary btn-small" type="submit">Assign to section</button>
+          <div class="form-error" role="alert"></div>
+        </form>`
+      : `<p class="section-facilitator-empty">Create a facilitator account in People first.</p>`;
+    return `<article class="section-card"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span>
+      <div class="section-facilitator-list"><strong>Assigned facilitators</strong><span>${assignedFacilitators.length ? assignedFacilitators.map((facilitator) => `${escapeHtml(facilitator.full_name)} · ${escapeHtml(facilitator.username)}`).join(", ") : "No facilitator assigned"}</span></div>
+      ${assignmentControl}
+    </article>`;
+  }).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
     </section>`;
   document.getElementById("section-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1442,6 +1461,23 @@ async function renderSections(main) {
       document.getElementById("section-error").textContent = errorText(error);
     }
   });
+  document.querySelectorAll("[data-section-facilitator]").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    const error = form.querySelector(".form-error");
+    button.disabled = true;
+    error.textContent = "";
+    try {
+      await request(`/api/users/${encodeURIComponent(new FormData(form).get("facilitatorId"))}/section`, {
+        method: "PATCH",
+        body: { sectionId: form.dataset.sectionFacilitator }
+      });
+      await renderSections(main);
+    } catch (failure) {
+      error.textContent = errorText(failure);
+      button.disabled = false;
+    }
+  }));
 }
 
 async function renderSubmissions(main) {

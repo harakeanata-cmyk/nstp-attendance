@@ -8,8 +8,7 @@ const state = {
   sessionDate: "",
   activeView: "overview",
   activeSubmissionTab: "assignments",
-  studentReportId: null,
-  studentReportReturnView: null,
+  studentReportTrigger: null,
   scanner: null,
   demoAccountsAvailable: {},
   demoSessionRole: ""
@@ -36,8 +35,7 @@ const icons = {
   sections: "▤",
   submissions: "▧",
   assignments: "▧",
-  excuses: "▧",
-  "student-report": "▤"
+  excuses: "▧"
 };
 
 function escapeHtml(value) {
@@ -343,7 +341,6 @@ function portalNavigation() {
     ["attendance", "Attendance"],
     ...(admin ? [["schedule", "Session times"], ["scanner", "QR scanner"], ["roster", "People"], ["sections", "Sections"]] : []),
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
-    ...(state.studentReportId !== null ? [["student-report", "Student report"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
     ["submissions", "Submissions"]
@@ -353,6 +350,7 @@ function portalNavigation() {
 async function renderPortal() {
   const nav = portalNavigation();
   if (!nav.some(([view]) => view === state.activeView)) state.activeView = "overview";
+  state.studentReportTrigger = null;
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
@@ -363,7 +361,8 @@ async function renderPortal() {
     <div class="layout">
       <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
       <section id="main-content" class="main-content"></section>
-    </div>`;
+    </div>
+    <div id="student-report-modal-root"></div>`;
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       switchView(button.dataset.view).catch((error) => {
@@ -417,7 +416,6 @@ async function renderView() {
     if (state.activeView === "scanner") return await renderScanner(main);
     if (state.activeView === "schedule") return await renderSessionSchedule(main);
     if (state.activeView === "roster") return await renderRoster(main);
-    if (state.activeView === "student-report") return await renderStudentReport(main);
     if (state.activeView === "sections") return await renderSections(main);
     if (state.activeView === "permissions") return await renderScannerPermissions(main);
     if (state.activeView === "submissions") return await renderSubmissions(main);
@@ -431,11 +429,78 @@ function heading(title, description, eyebrow = "NSTP attendance") {
 }
 
 function bindStudentReportLinks(container) {
-  container.querySelectorAll("[data-student-report]").forEach((button) => button.addEventListener("click", async () => {
-    state.studentReportId = Number(button.dataset.studentReport);
-    state.studentReportReturnView = state.activeView;
-    await switchView("student-report");
+  container.querySelectorAll("[data-student-report]").forEach((button) => button.addEventListener("click", () => {
+    showStudentReport(Number(button.dataset.studentReport), button);
   }));
+}
+
+async function showStudentReport(studentId, trigger) {
+  const root = document.getElementById("student-report-modal-root");
+  if (!root) return;
+  const requestId = Number(root.dataset.requestId || 0) + 1;
+  root.dataset.requestId = String(requestId);
+  state.studentReportTrigger = trigger;
+  root.innerHTML = `<div class="modal-backdrop student-report-backdrop" id="student-report-backdrop">
+    <section class="modal student-report-modal" role="dialog" aria-modal="true" aria-labelledby="student-report-modal-title">
+      <div class="student-report-modal-head"><h2 id="student-report-modal-title">Student report</h2><button type="button" class="btn btn-secondary btn-small" id="close-student-report">Close</button></div>
+      <div id="student-report-modal-content" class="loading" aria-live="polite">Loading student report…</div>
+    </section>
+  </div>`;
+  const close = () => closeStudentReportModal();
+  document.getElementById("close-student-report").addEventListener("click", close);
+  document.getElementById("student-report-backdrop").addEventListener("click", (event) => {
+    if (event.target.id === "student-report-backdrop") close();
+  });
+  document.getElementById("close-student-report").focus();
+  try {
+    const report = await request(`/api/users/${encodeURIComponent(studentId)}/report`);
+    if (!root.isConnected || root.dataset.requestId !== String(requestId)) return;
+    document.getElementById("student-report-modal-content").innerHTML = studentReportContent(report);
+  } catch (error) {
+    if (!root.isConnected || root.dataset.requestId !== String(requestId)) return;
+    const content = document.getElementById("student-report-modal-content");
+    content.className = "form-error";
+    content.setAttribute("role", "alert");
+    content.textContent = `Unable to load student report: ${errorText(error)}`;
+  }
+}
+
+function closeStudentReportModal() {
+  const root = document.getElementById("student-report-modal-root");
+  if (!root || !root.firstElementChild) return;
+  root.dataset.requestId = String(Number(root.dataset.requestId || 0) + 1);
+  root.innerHTML = "";
+  const trigger = state.studentReportTrigger;
+  state.studentReportTrigger = null;
+  if (trigger?.isConnected) trigger.focus();
+}
+
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeStudentReportModal();
+});
+
+function studentReportContent(report) {
+  const student = report.student;
+  const present = report.records.filter((record) => !record.voided_at && record.status === "present").length;
+  const late = report.records.filter((record) => !record.voided_at && record.status === "late").length;
+  const voided = report.records.filter((record) => record.voided_at).length;
+  return `<div class="student-report-profile">
+      <div class="eyebrow">Student profile</div>
+      <h3>${escapeHtml(student.full_name)}</h3>
+      <p>${escapeHtml(student.program)} · ${escapeHtml(student.section_name || "No section")} · ${escapeHtml(student.username)}</p>
+      <p>Enrolled ${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</p>
+    </div>
+    <div class="stats">
+      <article class="stat-card stat-card-primary"><div class="stat-label">Present</div><div class="stat-value">${present}</div></article>
+      <article class="stat-card stat-card-warning"><div class="stat-label">Late</div><div class="stat-value">${late}</div></article>
+      <article class="stat-card"><div class="stat-label">Voided by staff</div><div class="stat-value">${voided}</div></article>
+      <article class="stat-card"><div class="stat-label">Recorded sessions</div><div class="stat-value">${report.records.length}</div></article>
+    </div>
+    <h3 class="student-report-history-title">Attendance history</h3>
+    ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th></tr></thead><tbody>${report.records.map((record) => {
+    const mark = record.voided_at ? "voided" : record.status;
+    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.section_name || "—")}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td><td>${Number(record.lates || 0)}</td><td>${Number(record.absences || 0)}</td></tr>`;
+  }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}`;
 }
 
 async function renderOverview(main) {
@@ -743,10 +808,6 @@ async function switchView(view, { updateHistory = true } = {}) {
   }
   await releaseCameraScanner();
   state.activeView = view;
-  if (view !== "student-report") {
-    state.studentReportId = null;
-    state.studentReportReturnView = null;
-  }
   if (updateHistory) {
     window.history.pushState(
       { view },
@@ -1264,36 +1325,6 @@ async function renderRoster(main) {
       if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
     });
   }));
-}
-
-async function renderStudentReport(main) {
-  const report = await request(`/api/users/${encodeURIComponent(state.studentReportId)}/report`);
-  const student = report.student;
-  const returnView = state.studentReportReturnView || "roster";
-  const returnLabel = returnView === "overview" ? "Overview" :
-    returnView === "attendance" ? "Attendance" :
-      state.user.role === "admin" ? "People" : "My section";
-  const present = report.records.filter((record) => !record.voided_at && record.status === "present").length;
-  const late = report.records.filter((record) => !record.voided_at && record.status === "late").length;
-  const voided = report.records.filter((record) => record.voided_at).length;
-  main.innerHTML = `${heading("Student profile", `${student.program} · ${student.section_name || "No section"} · ${student.username}`, "Student report")}
-    <section class="panel">
-      <div class="panel-head"><div><h2>${escapeHtml(student.full_name)}</h2><p>Enrolled ${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</p></div>
-        <button class="btn btn-secondary btn-small" id="back-to-roster">Back to ${escapeHtml(returnLabel)}</button>
-      </div>
-      <div class="stats">
-        <article class="stat-card stat-card-primary"><div class="stat-label">Present</div><div class="stat-value">${present}</div></article>
-        <article class="stat-card stat-card-warning"><div class="stat-label">Late</div><div class="stat-value">${late}</div></article>
-        <article class="stat-card"><div class="stat-label">Voided by staff</div><div class="stat-value">${voided}</div></article>
-        <article class="stat-card"><div class="stat-label">Recorded sessions</div><div class="stat-value">${report.records.length}</div></article>
-      </div>
-      <h2>Attendance history</h2>
-      ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th></tr></thead><tbody>${report.records.map((record) => {
-    const mark = record.voided_at ? "voided" : record.status;
-    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.section_name || "—")}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td><td>${Number(record.lates || 0)}</td><td>${Number(record.absences || 0)}</td></tr>`;
-  }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}
-    </section>`;
-  document.getElementById("back-to-roster").addEventListener("click", () => switchView(returnView));
 }
 
 async function renderSections(main) {

@@ -180,6 +180,16 @@ tbody tr:last-child td { border-bottom: 0; }
 .modal h2 { margin: 0 0 7px; font: 700 17px "Segoe UI", Arial, sans-serif; }
 .modal img { display: block; width: 240px; height: 240px; margin: 15px auto; }
 .code-modal { width: min(100%, 690px); }
+.student-report-backdrop { z-index: 20; }
+.student-report-modal { width: min(100%, 1120px); max-height: calc(100vh - 36px); overflow: auto; text-align: left; }
+.student-report-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.student-report-modal-head h2 { margin: 0; }
+.student-report-profile { margin-bottom: 18px; }
+.student-report-profile .eyebrow { margin-bottom: 5px; }
+.student-report-profile h3 { margin: 0; font: 700 18px "Segoe UI", Arial, sans-serif; }
+.student-report-profile p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.student-report-modal .stats { margin-bottom: 22px; }
+.student-report-history-title { margin: 0 0 12px; font: 700 15px "Segoe UI", Arial, sans-serif; }
 .code-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
 .code-card { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: space-between; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .code-card strong { font-size: 11px; }

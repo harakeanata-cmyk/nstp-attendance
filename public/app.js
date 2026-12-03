@@ -669,13 +669,13 @@ async function renderOverview(main) {
 function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
   const canOpenStudentReport = !own && ["admin", "facilitator"].includes(state.user.role);
-  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Program</th><th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr>${own
       ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>`
       : `<td>${canOpenStudentReport
         ? `<button type="button" class="student-profile-link" data-student-report="${Number(student.user_id)}">${escapeHtml(student.full_name)}</button>`
         : `<span class="person">${escapeHtml(student.full_name)}</span>`}</td>`}
-      <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.section_name || "—")}</td>`}
+      <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.program || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
       <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(student.dropped ? "Dropped" : student.attendance)}</span></td>
       <td>${escapeHtml(displayTime(student.check_in))}</td><td>${escapeHtml(displayTime(student.check_out))}</td>

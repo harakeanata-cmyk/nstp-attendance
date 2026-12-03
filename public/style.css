@@ -185,9 +185,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .section-facilitator-form label { color: var(--muted); font-size: 10px; font-weight: 600; }
 .section-facilitator-form select { width: 100%; min-width: 0; height: 32px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: white; font-size: 10px; }
 .section-facilitator-form .form-error { white-space: normal; }
-.inline-section-form { display: flex; align-items: center; gap: 5px; min-width: 190px; }
-.inline-section-form select { min-width: 100px; height: 30px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: white; font-size: 10px; }
-.inline-section-form .form-error { white-space: normal; }
 .permission-summary { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .modal-backdrop { position: fixed; z-index: 10; inset: 0; display: grid; place-items: center; padding: 18px; background: #12251dcc; }
 .modal { width: min(100%, 390px); padding: 22px; border-radius: 14px; background: white; text-align: center; }

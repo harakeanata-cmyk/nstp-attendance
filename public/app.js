@@ -1329,11 +1329,9 @@ async function renderRoster(main) {
   const facilitatorRows = facilitators.map((facilitator) => `<tr>
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
     <td>${escapeHtml(facilitator.username)}</td>
-    <td>${sections.length
-      ? `<form class="inline-section-form" data-facilitator-id="${facilitator.id}"><select name="sectionId" required aria-label="Section for ${escapeHtml(facilitator.full_name)}"><option value="" disabled ${facilitator.section_id ? "" : "selected"}>Select a section</option>${sections.map((section) => `<option value="${section.id}" ${section.id === facilitator.section_id ? "selected" : ""}>${escapeHtml(section.name)}</option>`).join("")}</select><button class="btn btn-secondary btn-small" type="submit">Save</button><span class="form-error"></span></form>`
-      : `<span class="subtle">Create a section first</span>`}</td>
+    <td>${escapeHtml(facilitator.section_name || "No section assigned")}</td>
   </tr>`).join("");
-  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Choose the section each facilitator will teach.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
+  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Manage section assignments from the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
       ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
     </section>` : "";
   const unassignedPanel = !admin ? `<section class="panel">
@@ -1372,18 +1370,6 @@ async function renderRoster(main) {
     });
     updateAccountFields();
   }
-  document.querySelectorAll("[data-facilitator-id]").forEach((form) => form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    try {
-      await request(`/api/users/${encodeURIComponent(form.dataset.facilitatorId)}/section`, {
-        method: "PATCH",
-        body: { sectionId: new FormData(form).get("sectionId") }
-      });
-      await renderRoster(main);
-    } catch (error) {
-      form.querySelector(".form-error").textContent = errorText(error);
-    }
-  }));
   document.querySelectorAll("[data-assign-student]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
     const error = document.getElementById("unassigned-students-error");

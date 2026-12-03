@@ -1547,7 +1547,8 @@ app.get("/api/assignments", requireAuth, (req, res) => {
     const sectionId = req.user.sectionId || -1;
     rows = db.prepare(`
       SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
-             assignments.due_date, submissions.content AS submission, submissions.submitted_at,
+             assignments.due_date, assignments.section_id IS NOT NULL AS is_activity,
+             submissions.content AS submission, submissions.submitted_at,
              latest_submission.id AS submission_id
       FROM assignments LEFT JOIN submissions
         ON submissions.assignment_id = assignments.id AND submissions.user_id = ?

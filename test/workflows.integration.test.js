@@ -830,8 +830,12 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal((await studentClient.requestAsset(activityFileUrl)).status, 200);
   assert.equal((await studentBClient.requestAsset(activityFileUrl)).status, 403);
   const studentAActivities = await studentClient.request("/api/assignments");
-  assert.ok(studentAActivities.data.some((item) => item.id === activity.data.id));
-  assert.ok(studentAActivities.data.some((item) => item.id === assignment.data.id));
+  const sectionActivity = studentAActivities.data.find((item) => item.id === activity.data.id);
+  const globalAssignment = studentAActivities.data.find((item) => item.id === assignment.data.id);
+  assert.ok(sectionActivity);
+  assert.ok(globalAssignment);
+  assert.equal(sectionActivity.is_activity, 1);
+  assert.equal(globalAssignment.is_activity, 0);
   const studentBActivities = await studentBClient.request("/api/assignments");
   assert.ok(!studentBActivities.data.some((item) => item.id === activity.data.id));
   assert.ok(studentBActivities.data.some((item) => item.id === assignment.data.id));

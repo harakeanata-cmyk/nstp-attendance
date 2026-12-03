@@ -1510,22 +1510,10 @@ async function renderAssignments(main) {
     });
     document.querySelectorAll("[data-submissions]").forEach((button) => button.addEventListener("click", () => showSubmissions(button.dataset.submissions, button.dataset.title)));
   } else {
-    document.querySelectorAll("[data-submit-assignment]").forEach((form) => form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const id = form.dataset.submitAssignment;
-      const message = form.querySelector(".submission-message");
-      try {
-        await request(`/api/assignments/${id}/submissions`, { method: "POST", body: new FormData(form) });
-        message.className = "form-success submission-message";
-        message.textContent = "Your response has been submitted.";
-        await renderAssignments(main);
-      } catch (error) {
-        message.className = "form-error submission-message";
-        message.textContent = errorText(error);
-      }
+    document.querySelectorAll("[data-open-assignment]").forEach((button) => button.addEventListener("click", () => {
+      const assignment = assignments.find((item) => String(item.id) === button.dataset.openAssignment);
+      if (assignment) showStudentAssignment(assignment, main, button);
     }));
-    document.querySelectorAll("[data-submission-history]").forEach((button) => button.addEventListener("click", () =>
-      showStudentSubmissionHistory(button.dataset.submissionHistory, button.dataset.title)));
   }
 }
 
@@ -1611,13 +1599,70 @@ function renderAssignmentCard(item, staff, facilitator) {
   const submitted = Boolean(item.submission);
   const unopened = item.open_date && state.today < item.open_date;
   const expired = item.due_date && state.today > item.due_date;
-  return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${submitted ? "submitted" : unopened || expired ? "absent" : "not-yet"}">${submitted ? "Submitted" : unopened ? "Upcoming" : expired ? "Closed" : "Open"}</span></div><div class="assignment-meta">${dateRange}${item.submitted_at ? ` · Last submitted ${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}` : ""}</div>
-    ${attachmentLinks(item.files)}
-    ${!unopened && !expired ? `<form data-submit-assignment="${item.id}"><label class="field"><span class="muted" style="font-size:11px;font-weight:700">${submitted ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your assignment or reflection…">${escapeHtml(item.submission || "")}</textarea></label>
-      <div class="field"><label>Submission attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
-      <div class="submission-message"></div><button class="btn btn-primary btn-small" type="submit">${submitted ? "Submit" : "Submit response"}</button></form>` : submitted ? `<div class="scan-result good" style="margin-top:12px">${escapeHtml(item.submission)}</div>${attachmentLinks(item.submissionFiles)}` : ""}
-    ${submitted ? `<button class="btn btn-secondary btn-small" style="margin-top:10px" data-submission-history="${item.id}" data-title="${escapeHtml(item.title)}">Submission history</button>` : ""}
+  const action = submitted
+    ? (unopened || expired ? "View response" : "View / revise response")
+    : item.is_activity ? "Open activity" : "Open assignment";
+  return `<article class="assignment-card"><div class="assignment-top"><div><h3><button class="assignment-title-button" type="button" data-open-assignment="${item.id}">${escapeHtml(item.title)}</button></h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${submitted ? "submitted" : unopened || expired ? "absent" : "not-yet"}">${submitted ? "Submitted" : unopened ? "Upcoming" : expired ? "Closed" : "Open"}</span></div><div class="assignment-meta">${dateRange}${item.submitted_at ? ` · Last submitted ${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}` : ""}</div>
+    <div class="activity-card-actions"><button class="btn btn-primary btn-small" type="button" data-open-assignment="${item.id}">${action}</button></div>
   </article>`;
+}
+
+function showStudentAssignment(assignment, main, trigger) {
+  const unopened = assignment.open_date && state.today < assignment.open_date;
+  const expired = assignment.due_date && state.today > assignment.due_date;
+  const canSubmit = !unopened && !expired;
+  const dateRange = `${assignment.open_date ? `Opens ${escapeHtml(displayDate(assignment.open_date))}` : "Open now"} · ${assignment.due_date ? `Closes ${escapeHtml(displayDate(assignment.due_date))}` : "No closing date"}`;
+  const root = document.createElement("div");
+  root.className = "modal-backdrop activity-modal-backdrop";
+  root.innerHTML = `<section class="modal activity-modal" role="dialog" aria-modal="true" aria-labelledby="student-assignment-title">
+    <div class="student-report-modal-head"><h2 id="student-assignment-title">${escapeHtml(assignment.title)}</h2><button class="btn btn-secondary btn-small" type="button" data-close-activity>Close</button></div>
+    <p class="activity-instructions">${escapeHtml(assignment.instructions)}</p>
+    <div class="assignment-meta">${dateRange}</div>
+    ${attachmentLinks(assignment.files)}
+    ${canSubmit ? `<form data-submit-assignment="${assignment.id}">
+      <label class="field"><span class="muted" style="font-size:11px;font-weight:700">${assignment.submission ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your response…">${escapeHtml(assignment.submission || "")}</textarea></label>
+      <div class="field"><label>Submission attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+      <div class="submission-message" role="alert"></div><button class="btn btn-primary btn-small" type="submit">${assignment.submission ? "Submit revision" : "Submit response"}</button>
+    </form>` : `<p class="activity-closed-message">${unopened ? `This activity opens ${escapeHtml(displayDate(assignment.open_date))}.` : "The submission period has closed."}</p>${assignment.submission ? `<section class="activity-prior-response"><h3>Your submitted response</h3><p>${escapeHtml(assignment.submission)}</p>${attachmentLinks(assignment.submissionFiles)}</section>` : ""}`}
+    ${assignment.submission ? `<button class="btn btn-secondary btn-small activity-history-button" type="button" data-student-history>Submission history</button>` : ""}
+  </section>`;
+  document.body.appendChild(root);
+  const close = () => {
+    root.remove();
+    document.removeEventListener("keydown", handleKeydown);
+    if (trigger.isConnected) trigger.focus();
+  };
+  const handleKeydown = (event) => {
+    if (event.key === "Escape") close();
+  };
+  root.addEventListener("click", (event) => {
+    if (event.target === root || event.target.closest("[data-close-activity]")) close();
+  });
+  document.addEventListener("keydown", handleKeydown);
+  root.querySelector("[data-close-activity]").focus();
+  root.querySelector("[data-student-history]")?.addEventListener("click", () => {
+    close();
+    showStudentSubmissionHistory(assignment.id, assignment.title);
+  });
+  root.querySelector("[data-submit-assignment]")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".submission-message");
+    submitButton.disabled = true;
+    message.textContent = "";
+    try {
+      await request(`/api/assignments/${assignment.id}/submissions`, {
+        method: "POST",
+        body: new FormData(form)
+      });
+      close();
+      await renderAssignments(main);
+    } catch (error) {
+      message.textContent = errorText(error);
+      submitButton.disabled = false;
+    }
+  });
 }
 
 async function showSubmissions(id, title) {

@@ -260,7 +260,7 @@ function renderLogin() {
           <div id="login-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Sign in</button>
         </form>
-        <div class="demo-login"><div><strong>Quick demo login</strong><span>Demo account sign-in is coming soon.</span></div><div class="demo-buttons">${demoRoles.map(([, label]) => `<button class="btn btn-secondary btn-block" type="button" disabled>Quick login as ${label}</button>`).join("")}</div></div>
+        <div class="demo-login"><div><strong>Quick demo login</strong><span>Choose a role to explore the app. Demo sessions can change data in this installation.</span></div><div class="demo-buttons">${demoRoles.map(([role, label]) => `<button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button">Quick login as ${label}</button>`).join("")}</div><div id="demo-login-error" class="form-error"></div></div>
         <div id="history-return-error" class="form-error" role="alert"></div>
         <div class="auth-foot">Accounts are created by NSTP staff. Contact your administrator for access.</div>
       </div>

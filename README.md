@@ -11,7 +11,7 @@ A self-hosted NSTP attendance portal with QR and barcode scanning, role-based ac
 
 The database is created at `data/attendance.sqlite`. Back up this file regularly. Set `PORT` to change the listening port, or `DATA_DIR` to store the database in a different directory. The app uses `Asia/Manila` by default; set `TIME_ZONE` to an IANA timezone if needed.
 
-The sign-in page offers separate quick demo logins for student (`demo.student`), facilitator (`demo.facilitator`), and admin (`demo.admin`). After initial administrator setup, the app creates any missing demo accounts and a `Demo Section` for the demo student and facilitator. Demo sign-in is enabled by default in all environments; set `ENABLE_DEMO_LOGIN=false` to turn it off. Demo admins can change data, so use these shortcuts only on an installation containing demo records, never on a live roster.
+The sign-in page offers separate quick demo logins for student (`demo.student`), facilitator (`demo.facilitator`), and admin (`demo.admin`). After initial administrator setup, the app creates any missing demo accounts and a `Demo Section` for the demo student and facilitator. Demo sign-in is enabled in production and by default elsewhere; `ENABLE_DEMO_LOGIN=false` turns it off during development. Demo admins can change data, so use these shortcuts only on an installation containing demo records, never on a live roster.
 
 Run `npm test` to check the attendance policy calculations.
 

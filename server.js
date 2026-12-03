@@ -336,7 +336,7 @@ app.post("/api/logout", (req, res) => {
 });
 
 function isDemoLoginEnabled() {
-  return process.env.ENABLE_DEMO_LOGIN !== "false";
+  return process.env.NODE_ENV === "production" || process.env.ENABLE_DEMO_LOGIN !== "false";
 }
 
 function getDemoAccountsAvailable() {

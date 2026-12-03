@@ -7,6 +7,8 @@ const state = {
   today: "",
   sessionDate: "",
   activeView: "overview",
+  activeSubmissionTab: "assignments",
+  studentReportId: null,
   scanner: null,
   demoAccountsAvailable: {},
   demoSessionRole: ""
@@ -31,7 +33,10 @@ const icons = {
   permissions: "⚿",
   roster: "♙",
   sections: "▤",
-  assignments: "▧"
+  submissions: "▧",
+  assignments: "▧",
+  excuses: "▧",
+  "student-report": "▤"
 };
 
 function escapeHtml(value) {
@@ -42,7 +47,9 @@ function escapeHtml(value) {
 
 async function request(url, options = {}) {
   const headers = { ...(options.headers || {}) };
-  if (options.body && typeof options.body !== "string") {
+  if (options.body instanceof FormData) {
+    delete headers["Content-Type"];
+  } else if (options.body && typeof options.body !== "string") {
     headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(options.body);
   }
@@ -124,6 +131,10 @@ function renderStartupError(error) {
 
 async function boot() {
   try {
+    const setupToken = new URLSearchParams(window.location.search).get("token");
+    if (window.location.pathname === "/reset-password" && setupToken) {
+      return renderPasswordSetup(setupToken);
+    }
     const setup = await request("/api/setup");
     state.demoAccountsAvailable = setup.demoAccountsAvailable || {};
     if (setup.setupRequired) return renderSetup();
@@ -149,7 +160,7 @@ async function boot() {
     state.user = data.user;
     state.csrfToken = data.csrfToken;
     state.timeZone = data.timeZone;
-    const requestedView = window.location.hash.slice(1);
+    const requestedView = normalizePortalView(window.location.hash.slice(1));
     const availableViews = portalNavigation().map(([view]) => view);
     const defaultView = requestedView ? "overview" : "attendance";
     state.activeView = availableViews.includes(requestedView) ? requestedView : defaultView;
@@ -232,6 +243,32 @@ function renderSetup() {
   });
 }
 
+function renderPasswordSetup(token) {
+  appRoot.innerHTML = `<section class="auth-wrap"><div class="auth-card">
+    <div class="brand-mark">NSTP</div><div class="eyebrow" style="margin-top:24px">Account security</div>
+    <h1>Set your password</h1><p>Choose a password with at least 10 characters. This link can be used once.</p>
+    <form id="password-setup-form"><div class="field"><label for="setup-password">New password</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></div>
+      <div id="password-setup-message" class="form-error" role="alert"></div><button class="btn btn-primary btn-block" type="submit">Set password</button>
+    </form>
+  </div></section>`;
+  document.getElementById("password-setup-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const password = new FormData(event.currentTarget).get("password");
+    const message = document.getElementById("password-setup-message");
+    message.textContent = "";
+    try {
+      await request("/api/setup-password", { method: "POST", body: { token, password } });
+      window.history.replaceState({ screen: "login" }, "", "/");
+      renderLogin();
+      const loginError = document.getElementById("login-error");
+      loginError.className = "form-success";
+      loginError.textContent = "Password set. You can now sign in.";
+    } catch (error) {
+      message.textContent = errorText(error);
+    }
+  });
+}
+
 function renderLogin() {
   state.user = null;
   state.csrfToken = "";
@@ -283,16 +320,17 @@ function renderLogin() {
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     const buttons = [...document.querySelectorAll("[data-demo-role]")];
     buttons.forEach((item) => { item.disabled = true; });
-    document.getElementById("demo-login-error").textContent = "";
+    const error = document.getElementById("demo-login-error");
+    error.textContent = "";
     try {
       await request("/api/demo-login", { method: "POST", body: { role: button.dataset.demoRole } });
       sessionStorage.removeItem("nstp-require-login");
       sessionStorage.removeItem("demo-session");
       sessionStorage.setItem("demo-session-role", button.dataset.demoRole);
       reloadApp();
-    } catch (error) {
+    } catch (failure) {
       buttons.forEach((item) => { item.disabled = false; });
-      document.getElementById("demo-login-error").textContent = errorText(error);
+      error.textContent = errorText(failure);
     }
   }));
 }
@@ -304,9 +342,10 @@ function portalNavigation() {
     ["attendance", "Attendance"],
     ...(admin ? [["schedule", "Session times"], ["scanner", "QR scanner"], ["roster", "People"], ["sections", "Sections"]] : []),
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
+    ...(state.studentReportId !== null ? [["student-report", "Student report"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
-    ["assignments", "Assignments"]
+    ["submissions", "Submissions"]
   ];
 }
 
@@ -336,6 +375,7 @@ async function renderPortal() {
         }
       });
     });
+
   });
   document.getElementById("logout").addEventListener("click", async () => {
     try {
@@ -376,9 +416,10 @@ async function renderView() {
     if (state.activeView === "scanner") return await renderScanner(main);
     if (state.activeView === "schedule") return await renderSessionSchedule(main);
     if (state.activeView === "roster") return await renderRoster(main);
+    if (state.activeView === "student-report") return await renderStudentReport(main);
     if (state.activeView === "sections") return await renderSections(main);
     if (state.activeView === "permissions") return await renderScannerPermissions(main);
-    if (state.activeView === "assignments") return await renderAssignments(main);
+    if (state.activeView === "submissions") return await renderSubmissions(main);
   } catch (error) {
     main.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
   }
@@ -417,7 +458,7 @@ async function renderOverview(main) {
     }
   }[role];
   const shortcutsByRole = {
-    student: ["attendance", ...(state.user.canScan ? ["scanner"] : []), "assignments"],
+    student: ["attendance", ...(state.user.canScan ? ["scanner"] : []), "submissions"],
     facilitator: ["roster", "permissions", ...(state.user.sectionId ? ["scanner"] : [])],
     admin: ["roster", "sections", "schedule", "scanner"]
   };
@@ -445,26 +486,47 @@ async function renderOverview(main) {
       <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div><button class="btn btn-secondary btn-small" id="open-attendance">View attendance</button></div>
       ${attendanceTable(students, state.user.role === "student")}
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>Assignments & reflections</h2><p>${assignments.length ? "Review the latest task or continue a submission." : "No assignments have been posted yet."}</p></div><button class="btn btn-secondary btn-small" id="open-assignments">Open module</button></div>
+    <section class="panel"><div class="panel-head"><div><h2>Submissions</h2><p>${assignments.length ? "Review the latest assignment or continue a submission." : "Assignments and excuse letters are available in this module."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open submissions</button></div>
       ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments posted by your admin will appear here.</div>`}
     </section>`;
   document.getElementById("open-attendance").addEventListener("click", () => switchView("attendance"));
-  document.getElementById("open-assignments").addEventListener("click", () => switchView("assignments"));
+  document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
   document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.dashboardView));
   });
 }
 
-function attendanceTable(students, own = false, allowVoid = false) {
+function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
-  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr>${own ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>` : `<td><span class="person">${escapeHtml(student.full_name)}</span></td>`}
       <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
       <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(student.dropped ? "Dropped" : student.attendance)}</span></td>
       <td>${escapeHtml(displayTime(student.check_in))}</td><td>${escapeHtml(displayTime(student.check_out))}</td>
       <td>${Number(student.lates || 0)}</td><td>${Number(student.absences || 0)}</td>
-      ${allowVoid ? `<td>${student.can_void ? `<button class="btn btn-danger btn-small" data-void-attendance="${Number(student.user_id)}" data-void-name="${escapeHtml(student.full_name)}" data-void-number="${escapeHtml(student.username)}">Void</button>` : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+      ${allowVoid
+        ? `<td>${student.can_void ? `<button class="btn btn-danger btn-small" data-void-attendance="${Number(student.user_id)}" data-void-name="${escapeHtml(student.full_name)}" data-void-number="${escapeHtml(student.username)}">Void</button>` : "—"}</td>`
+        : allowVoidRequest
+          ? `<td>${student.void_request_status === "pending"
+            ? `<span class="badge not-yet">Pending staff review</span>`
+            : student.attendance === "voided"
+              ? `<span class="badge voided">Voided by staff</span>`
+              : ["present", "late"].includes(student.attendanceMark)
+                ? `${student.void_request_status === "rejected" ? `<span class="badge absent">Request declined</span> ` : ""}<button class="btn btn-secondary btn-small" data-request-void="${Number(student.user_id)}">Request void</button>`
+                : "—"}</td>`
+          : ""}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function attendanceVoidRequestPanel(requests) {
+  const content = requests.length
+    ? `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
+        <div class="assignment-top"><div><h3>${escapeHtml(item.full_name)}</h3><div class="assignment-meta">${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · ${escapeHtml(displayDate(item.session_date))}</div></div><span class="badge not-yet">Pending</span></div>
+        <p>Attendance: ${escapeHtml(item.status)} · IN ${escapeHtml(displayTime(item.check_in))} · OUT ${escapeHtml(displayTime(item.check_out))}</p>
+        <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-void="${item.id}" data-void-decision="approved">Approve void</button><button class="btn btn-danger btn-small" data-review-void="${item.id}" data-void-decision="rejected">Reject request</button></div>
+      </article>`).join("")}</div>`
+    : `<div class="empty">There are no pending student void requests.</div>`;
+  return `<section class="panel"><div class="panel-head"><div><h2>Student void requests</h2><p>Approving a request marks the attendance void; rejecting leaves it unchanged.</p></div><span class="badge">${requests.length} pending</span></div>${content}</section>`;
 }
 
 function scannerAttendees(attendance, isStudentScanner) {
@@ -528,7 +590,15 @@ async function renderAttendance(main) {
     request("/api/attendance/semester")
   ]);
   const own = state.user.role === "student";
+  const canRequestVoid = own && students.canRequestVoid === true;
   const sectionAttendance = own && state.user.canScan ? sectionAttendanceRows(students) : [];
+  const voidRequestPanel = own
+    ? canRequestVoid
+      ? ""
+      : `<section class="panel"><div class="form-error">Student void requests are unavailable on this server version. Restart the server to enable them.</div></section>`
+    : Array.isArray(students.voidRequests)
+      ? attendanceVoidRequestPanel(students.voidRequests)
+      : `<section class="panel form-error">Void-request review is unavailable. Restart the server to load the latest attendance API.</section>`;
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
     ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
       <div class="code-grid">
@@ -536,12 +606,13 @@ async function renderAttendance(main) {
         <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">Download barcode</a></div>
       </div>
     </section>` : ""}
+    ${voidRequestPanel}
     <section class="panel"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One IN and one OUT record per student per date.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Filter by date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">Scan QR</button>` : ""}</div></div>
-    <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection)}</section>
-    ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>Void an active record for a student in your section on the selected date.</p></div></div>
-      ${students.canVoidSection
-        ? sectionAttendance.length ? attendanceTable(sectionAttendance, false, true) : `<div class="empty">There are no active attendance records to void for this date.</div>`
-        : `<div class="empty">Only current or past attendance dates can be voided.</div>`}
+    <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
+    ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
+      ${sectionAttendance.length
+        ? attendanceTable(sectionAttendance, false, false)
+        : `<div class="empty">There are no active attendance records for this date.</div>`}
     </section>` : ""}
     <section class="panel" id="semester-report"><div class="panel-head"><div><h2 id="semester-report-title">${escapeHtml(semesterReportTitle(semester.semester, own))}</h2><p id="semester-report-details">${escapeHtml(semesterReportDetails(semester))}</p></div>
       <div class="toolbar"><label for="semester-select">Semester</label><select class="date-input" id="semester-select" aria-label="Semester"><option value="1" ${semester.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${semester.semester === 2 ? "selected" : ""}>2nd Semester</option></select></div>
@@ -566,6 +637,38 @@ async function renderAttendance(main) {
       semesterSelect.disabled = false;
     }
   });
+  document.querySelectorAll("[data-request-void]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Submit a void request for this attendance? It will remain active until staff reviews it.")) return;
+    button.disabled = true;
+    try {
+      await request(`/api/attendance/${button.dataset.requestVoid}/void-request`, {
+        method: "POST",
+        body: { date: state.sessionDate }
+      });
+      await renderAttendance(main);
+      document.getElementById("attendance-message").textContent = "Void request submitted. Your attendance remains active until staff reviews it.";
+    } catch (error) {
+      document.getElementById("attendance-error").textContent = errorText(error);
+      button.disabled = false;
+    }
+  }));
+  document.querySelectorAll("[data-review-void]").forEach((button) => button.addEventListener("click", async () => {
+    const status = button.dataset.voidDecision;
+    if (status === "approved" && !window.confirm("Approve this request and void the attendance?")) return;
+    button.disabled = true;
+    try {
+      const result = await request(`/api/attendance/void-requests/${button.dataset.reviewVoid}`, {
+        method: "PATCH",
+        body: { status }
+      });
+      await renderAttendance(main);
+      document.getElementById("attendance-message").textContent =
+        status === "approved" ? `${result.student}'s attendance has been voided.` : `Void request for ${result.student} was rejected.`;
+    } catch (error) {
+      document.getElementById("attendance-error").textContent = errorText(error);
+      button.disabled = false;
+    }
+  }));
   document.querySelectorAll("[data-void-attendance]").forEach((button) => button.addEventListener("click", async () => {
     const studentName = button.dataset.voidName;
     const studentNumber = button.dataset.voidNumber;
@@ -605,10 +708,15 @@ async function releaseCameraScanner() {
 }
 
 async function switchView(view, { updateHistory = true } = {}) {
+  view = normalizePortalView(view);
   if (!portalNavigation().some(([availableView]) => availableView === view)) view = "overview";
-  if (view === state.activeView) return;
+  if (view === state.activeView) {
+    if (view === "submissions") await renderView();
+    return;
+  }
   await releaseCameraScanner();
   state.activeView = view;
+  if (view !== "student-report") state.studentReportId = null;
   if (updateHistory) {
     window.history.pushState(
       { view },
@@ -621,7 +729,7 @@ async function switchView(view, { updateHistory = true } = {}) {
 
 window.addEventListener("popstate", () => {
   if (!state.user) return;
-  const requestedView = window.location.hash.slice(1);
+  const requestedView = normalizePortalView(window.location.hash.slice(1));
   const availableViews = portalNavigation().map(([view]) => view);
   const view = availableViews.includes(requestedView) ? requestedView : "overview";
   if (view !== requestedView) {
@@ -636,76 +744,88 @@ window.addEventListener("popstate", () => {
   });
 });
 
+function normalizePortalView(view) {
+  if (view === "assignments" || view === "excuses") {
+    state.activeSubmissionTab = view;
+    return "submissions";
+  }
+  return view;
+}
+
 async function renderSessionSchedule(main) {
   let selectedDate = state.sessionDate;
-  let schedule;
+  let schedules;
   try {
-    schedule = await request(`/api/session-schedule?date=${encodeURIComponent(selectedDate)}`);
+    schedules = Object.fromEntries(await Promise.all(["CWTS", "LTS"].map(async (program) => [
+      program,
+      await request(`/api/session-schedule?date=${encodeURIComponent(selectedDate)}&program=${program}`)
+    ])));
   } catch (error) {
     main.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
     return;
   }
-  const setFields = (values) => {
-    document.getElementById("check-in-start").value = values.checkInStart;
-    document.getElementById("on-time-until").value = values.onTimeUntil;
-    document.getElementById("check-out-start").value = values.checkOutStart;
-    document.getElementById("check-out-end").value = values.checkOutEnd;
+  const renderScheduleForm = (program, values) => `
+    <form class="session-schedule-form" data-program="${program}">
+      <h3>${program} schedule</h3>
+      <div class="field-row">
+        <label class="field">Check-in opens<input name="checkInStart" type="time" required value="${escapeHtml(values.checkInStart)}"></label>
+        <label class="field">On-time through<input name="onTimeUntil" type="time" required value="${escapeHtml(values.onTimeUntil)}"></label>
+      </div>
+      <div class="field-row">
+        <label class="field">Check-out opens<input name="checkOutStart" type="time" required value="${escapeHtml(values.checkOutStart)}"></label>
+        <label class="field">Check-out closes<input name="checkOutEnd" type="time" required value="${escapeHtml(values.checkOutEnd)}"></label>
+      </div>
+      <div class="form-success schedule-message" role="status">${values.configured ? "Custom times are saved for this date." : "This date is using the default times."}</div>
+      <button class="btn btn-primary" type="submit">Save ${program} times</button>
+    </form>`;
+  const setScheduleForms = () => {
+    document.getElementById("schedule-forms").innerHTML =
+      ["CWTS", "LTS"].map((program) => renderScheduleForm(program, schedules[program])).join("");
+    document.querySelectorAll(".session-schedule-form").forEach((form) => {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const program = form.dataset.program;
+        const message = form.querySelector(".schedule-message");
+        message.textContent = "";
+        message.className = "schedule-message";
+        try {
+          schedules[program] = await request("/api/session-schedule", {
+            method: "PUT",
+            body: { date: selectedDate, program, ...Object.fromEntries(new FormData(form)) }
+          });
+          message.textContent = `Times saved for ${program} on ${displayDate(selectedDate)}.`;
+          message.className = "form-success schedule-message";
+        } catch (error) {
+          message.textContent = errorText(error);
+          message.className = "form-error schedule-message";
+        }
+      });
+    });
   };
   main.innerHTML = `${heading("Attendance session times", "Set a check-in and check-out schedule for any attendance date.", "Admin settings")}
     <section class="panel">
       <div class="panel-head"><div><h2>Session schedule</h2><p>Unconfigured dates use the default times shown below.</p></div>
         <div class="field"><label for="schedule-date">Attendance date</label><input class="date-input" id="schedule-date" type="date" value="${escapeHtml(selectedDate)}"></div>
       </div>
-      <form id="session-schedule-form">
-        <div class="field-row">
-          <label class="field" for="check-in-start">Check-in opens<input id="check-in-start" name="checkInStart" type="time" required value="${escapeHtml(schedule.checkInStart)}"></label>
-          <label class="field" for="on-time-until">On-time through<input id="on-time-until" name="onTimeUntil" type="time" required value="${escapeHtml(schedule.onTimeUntil)}"></label>
-        </div>
-        <div class="field-row">
-          <label class="field" for="check-out-start">Check-out opens<input id="check-out-start" name="checkOutStart" type="time" required value="${escapeHtml(schedule.checkOutStart)}"></label>
-          <label class="field" for="check-out-end">Check-out closes<input id="check-out-end" name="checkOutEnd" type="time" required value="${escapeHtml(schedule.checkOutEnd)}"></label>
-        </div>
-        <p class="subtle">Late check-ins remain accepted after the on-time time. Check-out is allowed only within its configured time range.</p>
-        <div id="schedule-message" role="status"></div>
-        <button class="btn btn-primary" type="submit">Save times for this date</button>
-      </form>
+      <p class="subtle">Late check-ins remain accepted after the on-time time. Check-out is allowed only within its configured time range.</p>
+      <div id="schedule-forms" class="assignment-list"></div>
     </section>`;
+  setScheduleForms();
   const dateInput = document.getElementById("schedule-date");
   dateInput.addEventListener("change", async () => {
     const chosen = dateInput.value;
     if (!chosen) return;
     try {
-      schedule = await request(`/api/session-schedule?date=${encodeURIComponent(chosen)}`);
+      const updatedSchedules = await Promise.all(["CWTS", "LTS"].map(async (program) => [
+        program,
+        await request(`/api/session-schedule?date=${encodeURIComponent(chosen)}&program=${program}`)
+      ]));
+      schedules = Object.fromEntries(updatedSchedules);
       selectedDate = chosen;
-      setFields(schedule);
-      document.getElementById("schedule-message").textContent = schedule.configured
-        ? "Custom times are saved for this date."
-        : "This date is using the default times.";
-      document.getElementById("schedule-message").className = "form-success";
+      setScheduleForms();
     } catch (error) {
       dateInput.value = selectedDate;
-      const message = document.getElementById("schedule-message");
-      message.textContent = errorText(error);
-      message.className = "form-error";
-    }
-  });
-  document.getElementById("session-schedule-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget));
-    const message = document.getElementById("schedule-message");
-    message.textContent = "";
-    message.className = "";
-    try {
-      schedule = await request("/api/session-schedule", {
-        method: "PUT",
-        body: { date: selectedDate, ...values }
-      });
-      setFields(schedule);
-      message.textContent = `Times saved for ${displayDate(selectedDate)}.`;
-      message.className = "form-success";
-    } catch (error) {
-      message.textContent = errorText(error);
-      message.className = "form-error";
+      window.alert(`Unable to load program schedules: ${errorText(error)}`);
     }
   });
 }
@@ -717,10 +837,14 @@ async function renderScanner(main) {
   const today = await request("/api/today");
   let scanDate = today.date;
   state.today = today.date;
-  const [schedule, attendance] = await Promise.all([
-    request(`/api/session-schedule?date=${encodeURIComponent(scanDate)}`),
+  const [scheduleEntries, attendance] = await Promise.all([
+    Promise.all(["CWTS", "LTS"].map(async (program) => [
+      program,
+      await request(`/api/session-schedule?date=${encodeURIComponent(scanDate)}&program=${program}`)
+    ])),
     request(`/api/attendance?date=${encodeURIComponent(scanDate)}`)
   ]);
+  const schedules = Object.fromEntries(scheduleEntries);
   const attendees = scannerAttendees(attendance, isStudentScanner);
   main.innerHTML = `${heading(
     isSectionScanner ? "Section attendance scanner" : "Code check-in",
@@ -738,7 +862,9 @@ async function renderScanner(main) {
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button></div>
         <div id="scan-result" class="scan-result">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
-      <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2><p class="subtle">Check-in opens at ${escapeHtml(displayTime(schedule.checkInStart))}; check-ins after ${escapeHtml(displayTime(schedule.onTimeUntil))} are late. Check-out is allowed from ${escapeHtml(displayTime(schedule.checkOutStart))} to ${escapeHtml(displayTime(schedule.checkOutEnd))} only.</p>
+      <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
+        <p class="subtle"><strong>CWTS</strong>: check-in ${escapeHtml(displayTime(schedules.CWTS.checkInStart))}–${escapeHtml(displayTime(schedules.CWTS.onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules.CWTS.checkOutStart))}–${escapeHtml(displayTime(schedules.CWTS.checkOutEnd))}.</p>
+        <p class="subtle"><strong>LTS</strong>: check-in ${escapeHtml(displayTime(schedules.LTS.checkInStart))}–${escapeHtml(displayTime(schedules.LTS.onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules.LTS.checkOutStart))}–${escapeHtml(displayTime(schedules.LTS.checkOutEnd))}.</p>
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
@@ -794,7 +920,7 @@ async function renderScanner(main) {
           `Attendance recorded for ${displayDate(scanDate)}.`;
       }
       result.className = "scan-result good";
-      result.textContent = `${data.student} (${data.studentNumber}) · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
+      result.textContent = `${data.student} (${data.studentNumber}) · ${data.program} · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
       document.getElementById("manual-student-id").value = "";
       try {
         await refreshAttendees();
@@ -913,6 +1039,7 @@ async function renderScannerPermissions(main) {
     }
   });
   document.getElementById("revoke-scanner")?.addEventListener("click", async () => {
+    if (!window.confirm(`Revoke attendance scanner permission from ${data.permission.full_name}? They will no longer be able to scan attendance for this section.`)) return;
     try {
       await request("/api/scanner-permissions", { method: "DELETE" });
       await renderScannerPermissions(main);
@@ -956,6 +1083,7 @@ async function renderRoster(main) {
         </div>
         <div class="field-row">
           <label class="field">Role<select name="role" id="account-role"><option value="student">Student</option><option value="facilitator">Facilitator</option><option value="admin">Admin</option></select></label>
+          <label class="field" id="account-program-field">Program<select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
         </div>
         <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
@@ -973,6 +1101,7 @@ async function renderRoster(main) {
           <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
         </div>
+        <div class="field" style="max-width:260px"><label for="account-program">Program</label><select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></div>
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
@@ -980,8 +1109,10 @@ async function renderRoster(main) {
     <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
+    <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>` : "—"}</td>
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
+    <td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-student-report="${user.id}">View report</button>` : "—"}</td>
   </tr>`).join("");
   const unassignedRows = unassignedStudents.map((student) => `<tr>
     <td class="person">${escapeHtml(student.full_name)}</td>
@@ -1007,7 +1138,7 @@ async function renderRoster(main) {
           : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}`;
+  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Program</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
     <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
       ${accountForm}
@@ -1021,10 +1152,12 @@ async function renderRoster(main) {
   if (role) {
     const sectionField = document.getElementById("account-section-field");
     const sectionSelect = document.getElementById("account-section");
+    const programField = document.getElementById("account-program-field");
     const createUserButton = document.getElementById("create-user-button");
     const updateAccountFields = () => {
       sectionField.classList.toggle("hidden", role.value === "admin");
       sectionSelect.required = role.value !== "admin";
+      programField.classList.toggle("hidden", role.value !== "student");
       createUserButton.textContent = role.value === "student" ? "Create student" : "Create account";
     };
     role.addEventListener("change", () => {
@@ -1069,6 +1202,10 @@ async function renderRoster(main) {
       await renderRoster(main);
     } catch (failure) { error.textContent = errorText(failure); }
   });
+  document.querySelectorAll("[data-student-report]").forEach((button) => button.addEventListener("click", async () => {
+    state.studentReportId = Number(button.dataset.studentReport);
+    await switchView("student-report");
+  }));
   document.querySelectorAll("[data-code-user]").forEach((button) => button.addEventListener("click", () => {
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
@@ -1079,6 +1216,32 @@ async function renderRoster(main) {
       if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
     });
   }));
+}
+
+async function renderStudentReport(main) {
+  const report = await request(`/api/users/${encodeURIComponent(state.studentReportId)}/report`);
+  const student = report.student;
+  const present = report.records.filter((record) => !record.voided_at && record.status === "present").length;
+  const late = report.records.filter((record) => !record.voided_at && record.status === "late").length;
+  const voided = report.records.filter((record) => record.voided_at).length;
+  main.innerHTML = `${heading("Student attendance report", `${student.program} · ${student.section_name || "No section"} · ${student.username}`, "Student report")}
+    <section class="panel">
+      <div class="panel-head"><div><h2>${escapeHtml(student.full_name)}</h2><p>Enrolled ${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</p></div>
+        <button class="btn btn-secondary btn-small" id="back-to-roster">Back to ${state.user.role === "admin" ? "People" : "My section"}</button>
+      </div>
+      <div class="stats">
+        <article class="stat-card stat-card-primary"><div class="stat-label">Present</div><div class="stat-value">${present}</div></article>
+        <article class="stat-card stat-card-warning"><div class="stat-label">Late</div><div class="stat-value">${late}</div></article>
+        <article class="stat-card"><div class="stat-label">Voided by staff</div><div class="stat-value">${voided}</div></article>
+        <article class="stat-card"><div class="stat-label">Recorded sessions</div><div class="stat-value">${report.records.length}</div></article>
+      </div>
+      <h2>Attendance history</h2>
+      ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Program</th><th>Semester</th><th>Mark</th><th>IN</th><th>OUT</th></tr></thead><tbody>${report.records.map((record) => {
+    const mark = record.voided_at ? "voided" : record.status;
+    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td>${escapeHtml(student.program)}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td></tr>`;
+  }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}
+    </section>`;
+  document.getElementById("back-to-roster").addEventListener("click", () => switchView("roster"));
 }
 
 async function renderSections(main) {
@@ -1103,18 +1266,51 @@ async function renderSections(main) {
   });
 }
 
+async function renderSubmissions(main) {
+  const tabLabels = [
+    ["assignments", "Assignments"],
+    ["excuses", "Excuse letters"]
+  ];
+  main.innerHTML = `${heading("Submissions", "Submit and manage assignments, reflections, and excuse letters.", "Learning module")}
+    <div class="submission-tabs" role="group" aria-label="Submission types">${tabLabels.map(([tab, label]) => `<button class="btn ${tab === state.activeSubmissionTab ? "btn-primary" : "btn-secondary"} btn-small" type="button" data-submission-tab="${tab}" aria-pressed="${tab === state.activeSubmissionTab}">${label}</button>`).join("")}</div>
+    <div id="submission-module-content"></div>`;
+  const content = document.getElementById("submission-module-content");
+  const renderTab = async (tab) => {
+    state.activeSubmissionTab = tab;
+    document.querySelectorAll("[data-submission-tab]").forEach((button) => {
+      const active = button.dataset.submissionTab === tab;
+      button.classList.toggle("btn-primary", active);
+      button.classList.toggle("btn-secondary", !active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    content.innerHTML = `<div class="loading">Loading…</div>`;
+    try {
+      await (tab === "excuses" ? renderExcuses : renderAssignments)(content);
+    } catch (error) {
+      content.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
+    }
+  };
+  document.querySelectorAll("[data-submission-tab]").forEach((button) => {
+    button.addEventListener("click", () => renderTab(button.dataset.submissionTab));
+  });
+  await renderTab(state.activeSubmissionTab);
+}
+
 async function renderAssignments(main) {
   const assignments = await request("/api/assignments");
   const admin = state.user.role === "admin";
-  main.innerHTML = `${heading("Assignments & reflections", admin ? "Post prompts, track submissions, and review student responses." : "Read each prompt and submit your written assignment or reflection.", "Learning module")}
-    ${admin ? `<section class="panel"><div class="panel-head"><div><h2>Post an assignment</h2><p>Students can submit or revise their response until the due date.</p></div></div>
-      <form id="assignment-form"><div class="field"><label>Title</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div><div class="field" style="max-width:260px"><label>Due date (optional)</label><input name="dueDate" type="date"></div><div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">Post assignment</button></form>
+  main.innerHTML = `<div class="submission-section-heading"><h2>Assignments & reflections</h2><p>${admin ? "Post prompts, track submissions, and review student responses." : "Read each prompt and submit your written assignment or reflection."}</p></div>
+    ${admin ? `<section class="panel"><div class="panel-head"><div><h2>Post an assignment</h2><p>Students can revise until the close date; previous submissions are retained.</p></div></div>
+      <form id="assignment-form"><div class="field"><label>Title</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div>
+        <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date"></label><label class="field">Closes on (optional)<input name="dueDate" type="date"></label></div>
+        <div class="field"><label>Assignment attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+        <div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">Post assignment</button></form>
     </section>` : ""}
     <section class="assignment-list">${assignments.length ? assignments.map((item) => renderAssignmentCard(item, admin)).join("") : `<div class="panel empty">No assignments have been posted yet.</div>`}</section>`;
   if (admin) {
     document.getElementById("assignment-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const values = new FormData(event.currentTarget);
       try {
         await request("/api/assignments", { method: "POST", body: values });
         await renderAssignments(main);
@@ -1127,10 +1323,9 @@ async function renderAssignments(main) {
     document.querySelectorAll("[data-submit-assignment]").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const id = form.dataset.submitAssignment;
-      const content = new FormData(form).get("content");
       const message = form.querySelector(".submission-message");
       try {
-        await request(`/api/assignments/${id}/submissions`, { method: "POST", body: { content } });
+        await request(`/api/assignments/${id}/submissions`, { method: "POST", body: new FormData(form) });
         message.className = "form-success submission-message";
         message.textContent = "Your response has been submitted.";
         await renderAssignments(main);
@@ -1139,15 +1334,88 @@ async function renderAssignments(main) {
         message.textContent = errorText(error);
       }
     }));
+    document.querySelectorAll("[data-submission-history]").forEach((button) => button.addEventListener("click", () =>
+      showStudentSubmissionHistory(button.dataset.submissionHistory, button.dataset.title)));
   }
 }
 
+async function renderExcuses(main) {
+  const student = state.user.role === "student";
+  const admin = state.user.role === "admin";
+  const requests = await request("/api/excuses");
+  const description = student
+    ? "Attach supporting documents for an absence and track facilitator decisions."
+    : admin
+      ? "Review and decide excuse-letter requests from students across sections."
+      : "Review and decide excuse-letter requests from students in your section.";
+  main.innerHTML = `<div class="submission-section-heading"><h2>Excuse letters</h2><p>${description}</p></div>
+    ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>Attach 1–3 PDF, JPG, or PNG files, up to 10 MiB each. A request does not automatically change an attendance record.</p></div></div>
+      <form id="excuse-form"><div class="field-row"><label class="field">Attendance date<input name="sessionDate" type="date" max="${escapeHtml(state.today)}" required></label></div>
+        <div class="field"><label>Reason</label><textarea name="reason" maxlength="2000" required></textarea></div>
+        <div class="field"><label>Excuse letter attachment</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
+        <div id="excuse-message" class="form-error"></div><button class="btn btn-primary" type="submit">Submit for review</button>
+      </form>
+    </section>` : ""}
+    <section class="panel"><div class="panel-head"><div><h2>${student ? "My requests" : "Requests to review"}</h2><p>${requests.length} request${requests.length === 1 ? "" : "s"}</p></div></div>
+      ${requests.length ? `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
+        <div class="assignment-top"><div><h3>${student ? escapeHtml(displayDate(item.session_date)) : `${escapeHtml(item.full_name)} · ${escapeHtml(displayDate(item.session_date))}`}</h3>
+          <p>${escapeHtml(item.reason)}</p><div class="assignment-meta">${student ? "" : `${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · `}${item.reviewed_at ? `Reviewed ${escapeHtml(displayDate(item.reviewed_at.slice(0, 10)))} by ${escapeHtml(item.reviewer_name || "staff")}` : `Submitted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}`}</div>
+        </div><span class="badge ${item.status === "approved" ? "submitted" : item.status === "rejected" ? "absent" : "not-yet"}">${escapeHtml(item.status)}</span></div>
+        ${attachmentLinks(item.files)}
+        ${!student && item.status === "pending" ? `<div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-excuse="${item.id}" data-status="approved">Approve</button><button class="btn btn-danger btn-small" data-review-excuse="${item.id}" data-status="rejected">Reject</button></div>` : ""}
+      </article>`).join("")}</div>` : `<div class="empty">${student ? "You have not submitted any excuse letters." : "There are no excuse letters waiting for review."}</div>`}
+    </section>`;
+  document.getElementById("excuse-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const message = document.getElementById("excuse-message");
+    message.textContent = "";
+    try {
+      await request("/api/excuses", { method: "POST", body: new FormData(event.currentTarget) });
+      await renderExcuses(main);
+    } catch (error) {
+      message.textContent = errorText(error);
+    }
+  });
+  document.querySelectorAll("[data-review-excuse]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await request(`/api/excuses/${encodeURIComponent(button.dataset.reviewExcuse)}`, {
+        method: "PATCH",
+        body: { status: button.dataset.status }
+      });
+      await renderExcuses(main);
+    } catch (error) {
+      const currentError = document.getElementById("excuse-message");
+      if (currentError) currentError.textContent = errorText(error);
+      else {
+        const element = document.createElement("div");
+        element.className = "form-error";
+        element.textContent = errorText(error);
+        main.prepend(element);
+      }
+      button.disabled = false;
+    }
+  }));
+}
+
+function attachmentLinks(files) {
+  return files?.length
+    ? `<div class="attachment-list">${files.map((file) => `<a href="${escapeHtml(file.url)}" target="_blank" rel="noopener">${escapeHtml(file.name)} <span class="muted">(${(Number(file.size) / (1024 * 1024)).toFixed(2)} MiB)</span></a>`).join("")}</div>`
+    : "";
+}
+
 function renderAssignmentCard(item, admin) {
-  if (admin) return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}</div><button class="btn btn-secondary btn-small" style="margin-top:12px" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">Review submissions</button></article>`;
+  const dateRange = `${item.open_date ? `Opens ${escapeHtml(displayDate(item.open_date))}` : "Open now"} · ${item.due_date ? `Closes ${escapeHtml(displayDate(item.due_date))}` : "No closing date"}`;
+  if (admin) return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${dateRange} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}</div>${attachmentLinks(item.files)}<button class="btn btn-secondary btn-small" style="margin-top:12px" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">Review submissions & history</button></article>`;
   const submitted = Boolean(item.submission);
+  const unopened = item.open_date && state.today < item.open_date;
   const expired = item.due_date && state.today > item.due_date;
-  return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${submitted ? "submitted" : expired ? "absent" : "not-yet"}">${submitted ? "Submitted" : expired ? "Closed" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}${item.submitted_at ? ` · Last submitted ${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}` : ""}</div>
-    ${!expired ? `<form data-submit-assignment="${item.id}"><label class="field"><span class="muted" style="font-size:11px;font-weight:700">${submitted ? "Update your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your assignment or reflection…">${escapeHtml(item.submission || "")}</textarea></label><div class="submission-message"></div><button class="btn btn-primary btn-small" type="submit">${submitted ? "Update submission" : "Submit response"}</button></form>` : submitted ? `<div class="scan-result good" style="margin-top:12px">${escapeHtml(item.submission)}</div>` : ""}
+  return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${submitted ? "submitted" : unopened || expired ? "absent" : "not-yet"}">${submitted ? "Submitted" : unopened ? "Upcoming" : expired ? "Closed" : "Open"}</span></div><div class="assignment-meta">${dateRange}${item.submitted_at ? ` · Last submitted ${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}` : ""}</div>
+    ${attachmentLinks(item.files)}
+    ${!unopened && !expired ? `<form data-submit-assignment="${item.id}"><label class="field"><span class="muted" style="font-size:11px;font-weight:700">${submitted ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your assignment or reflection…">${escapeHtml(item.submission || "")}</textarea></label>
+      <div class="field"><label>Submission attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+      ${attachmentLinks(item.submissionFiles)}<div class="submission-message"></div><button class="btn btn-primary btn-small" type="submit">${submitted ? "Update submission" : "Submit response"}</button></form>` : submitted ? `<div class="scan-result good" style="margin-top:12px">${escapeHtml(item.submission)}</div>${attachmentLinks(item.submissionFiles)}` : ""}
+    ${submitted ? `<button class="btn btn-secondary btn-small" style="margin-top:10px" data-submission-history="${item.id}" data-title="${escapeHtml(item.title)}">Submission history</button>` : ""}
   </article>`;
 }
 
@@ -1162,7 +1430,26 @@ async function showSubmissions(id, title) {
   try {
     const submissions = await request(`/api/assignments/${encodeURIComponent(id)}/submissions`);
     const modal = root.firstElementChild;
-    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="table-wrap" style="max-height:55vh;margin:16px 0"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Submitted</th><th>Response</th></tr></thead><tbody>${submissions.map((item) => `<tr><td class="person">${escapeHtml(item.full_name)}</td><td>${escapeHtml(item.username)}</td><td>${escapeHtml(item.section_name || "—")}</td><td>${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</td><td style="white-space:normal;min-width:220px">${escapeHtml(item.content)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No submissions yet.</div>`;
+    modal.querySelector(".loading").outerHTML = submissions.length ? `<div class="submission-history-list">${submissions.map((item) => `<article class="panel"><strong>${escapeHtml(item.full_name)}</strong> · ${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")}<div class="assignment-meta">Submitted ${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</div><p>${escapeHtml(item.content)}</p>${attachmentLinks(item.files)}</article>`).join("")}</div>` : `<div class="empty">No submissions yet.</div>`;
+  } catch (error) {
+    root.querySelector(".loading").textContent = errorText(error);
+  }
+}
+
+async function showStudentSubmissionHistory(id, title) {
+  const root = document.createElement("div");
+  root.className = "modal-backdrop";
+  root.innerHTML = `<div class="modal" style="width:min(100%,700px);text-align:left"><h2>${escapeHtml(title)} — submission history</h2><div class="loading">Loading history…</div><button class="btn btn-secondary" id="close-student-history">Close</button></div>`;
+  document.body.appendChild(root);
+  root.addEventListener("click", (event) => {
+    if (event.target === root || event.target.id === "close-student-history") root.remove();
+  });
+  try {
+    const history = await request(`/api/assignments/${encodeURIComponent(id)}/history`);
+    const loading = root.querySelector(".loading");
+    loading.outerHTML = history.length
+      ? `<div class="submission-history-list">${history.map((item, index) => `<article class="panel"><strong>Revision ${index + 1}</strong><div class="assignment-meta">${escapeHtml(displayDate(item.submitted_at.slice(0, 10)))}</div><p>${escapeHtml(item.content)}</p>${attachmentLinks(item.files)}</article>`).join("")}</div>`
+      : `<div class="empty">No submissions yet.</div>`;
   } catch (error) {
     root.querySelector(".loading").textContent = errorText(error);
   }

@@ -2,6 +2,8 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const express = require("express");
+const multer = require("multer");
+const nodemailer = require("nodemailer");
 const QRCode = require("qrcode");
 const bwipjs = require("bwip-js");
 const initSqlJs = require("sql.js");
@@ -27,15 +29,34 @@ const timeZone = process.env.TIME_ZONE || "Asia/Manila";
 const dataDirectory = process.env.DATA_DIR || path.join(__dirname, "data");
 fs.mkdirSync(dataDirectory, { recursive: true });
 const databasePath = path.join(dataDirectory, "attendance.sqlite");
+const uploadDirectory = path.join(dataDirectory, "uploads");
+fs.mkdirSync(uploadDirectory, { recursive: true });
 let sqlDatabase;
+let transactionDepth = 0;
 
 function persistDatabase() {
+  if (transactionDepth) return;
   const temporaryPath = `${databasePath}.tmp`;
   fs.writeFileSync(temporaryPath, Buffer.from(sqlDatabase.export()));
   fs.renameSync(temporaryPath, databasePath);
 }
 
 const db = {
+  transaction(callback) {
+    sqlDatabase.exec("BEGIN");
+    transactionDepth += 1;
+    try {
+      const result = callback();
+      sqlDatabase.exec("COMMIT");
+      return result;
+    } catch (error) {
+      sqlDatabase.exec("ROLLBACK");
+      throw error;
+    } finally {
+      transactionDepth -= 1;
+      persistDatabase();
+    }
+  },
   exec(sql) {
     sqlDatabase.exec(sql);
     persistDatabase();
@@ -87,6 +108,7 @@ const schema = `
     full_name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'facilitator', 'student')),
+    program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS')),
     section_id INTEGER REFERENCES sections(id),
     qr_token TEXT UNIQUE,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -107,17 +129,31 @@ const schema = `
     voided_by_user_id INTEGER REFERENCES users(id),
     UNIQUE(user_id, session_date)
   );
+  CREATE TABLE IF NOT EXISTS attendance_void_requests (
+    id INTEGER PRIMARY KEY,
+    attendance_id INTEGER NOT NULL REFERENCES attendance(id) ON DELETE CASCADE,
+    requested_by_user_id INTEGER NOT NULL REFERENCES users(id),
+    requested_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    reviewed_by_user_id INTEGER REFERENCES users(id),
+    reviewed_at TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS one_pending_void_request_per_attendance
+    ON attendance_void_requests(attendance_id) WHERE status = 'pending';
   CREATE TABLE IF NOT EXISTS session_schedules (
-    session_date TEXT PRIMARY KEY,
+    session_date TEXT NOT NULL,
+    program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS')),
     check_in_start TEXT NOT NULL,
     on_time_until TEXT NOT NULL,
     check_out_start TEXT NOT NULL,
-    check_out_end TEXT NOT NULL
+    check_out_end TEXT NOT NULL,
+    PRIMARY KEY (session_date, program)
   );
   CREATE TABLE IF NOT EXISTS assignments (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
     instructions TEXT NOT NULL,
+    open_date TEXT,
     due_date TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
@@ -128,6 +164,52 @@ const schema = `
     content TEXT NOT NULL,
     submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(assignment_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS stored_files (
+    id INTEGER PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_name TEXT NOT NULL,
+    storage_name TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS assignment_files (
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (assignment_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS submission_history (
+    id INTEGER PRIMARY KEY,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    submitted_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS submission_files (
+    submission_id INTEGER NOT NULL REFERENCES submission_history(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (submission_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS excuse_requests (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_date TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    reviewed_by_user_id INTEGER REFERENCES users(id),
+    reviewed_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS excuse_files (
+    excuse_id INTEGER NOT NULL REFERENCES excuse_requests(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (excuse_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS account_setup_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -147,6 +229,28 @@ app.disable("x-powered-by");
 app.use(express.json({ limit: "64kb" }));
 app.use("/vendor", express.static(path.join(__dirname, "node_modules", "html5-qrcode")));
 
+const allowedUploads = new Map([
+  [".pdf", "application/pdf"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".png", "image/png"]
+]);
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDirectory,
+    filename: (req, file, callback) => callback(null, crypto.randomUUID())
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 3 },
+  fileFilter(req, file, callback) {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const expectedType = allowedUploads.get(extension);
+    if (!expectedType || expectedType !== file.mimetype) {
+      return callback(new Error("Only PDF, JPG, and PNG attachments are allowed."));
+    }
+    callback(null, true);
+  }
+});
+
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
   return `${salt}:${hash}`;
@@ -161,6 +265,88 @@ function verifyPassword(password, stored) {
 
 function tokenHash(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function getMailTransport() {
+  const host = process.env.SMTP_HOST;
+  const from = process.env.MAIL_FROM;
+  if (!host || !from) return null;
+  const portNumber = Number(process.env.SMTP_PORT || (process.env.SMTP_SECURE === "true" ? 465 : 587));
+  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
+    throw new Error("SMTP_PORT must be a valid port number.");
+  }
+  const auth = process.env.SMTP_USER || process.env.SMTP_PASS
+    ? { user: process.env.SMTP_USER || "", pass: process.env.SMTP_PASS || "" }
+    : undefined;
+  if (auth && (!auth.user || !auth.pass)) {
+    throw new Error("Set both SMTP_USER and SMTP_PASS, or leave both unset.");
+  }
+  return {
+    transport: nodemailer.createTransport({
+      host,
+      port: portNumber,
+      secure: process.env.SMTP_SECURE === "true",
+      ...(auth ? { auth } : {})
+    }),
+    from
+  };
+}
+
+function uploadedFileSignatureMatches(file) {
+  const extension = path.extname(file.originalname).toLowerCase();
+  const header = fs.readFileSync(file.path).subarray(0, 8);
+  if (extension === ".pdf") return header.subarray(0, 5).toString() === "%PDF-";
+  if (extension === ".png") return header.equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (extension === ".jpg" || extension === ".jpeg") {
+    return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  }
+  return false;
+}
+
+function cleanUploadedFileName(name) {
+  return String(name).replace(/[\\/\r\n\0]/g, "_").slice(0, 180) || "attachment";
+}
+
+function removeUploadedFiles(files) {
+  for (const file of files || []) {
+    if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+  }
+}
+
+function uploadedFilesAreValid(files) {
+  return (files || []).every(uploadedFileSignatureMatches);
+}
+
+function saveUploadedFiles(files, ownerUserId) {
+  if (!files?.length) return [];
+  if (!uploadedFilesAreValid(files)) {
+    removeUploadedFiles(files);
+    throw new Error("One or more attachments do not match their file type.");
+  }
+  return files.map((file) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const result = db.prepare(`
+      INSERT INTO stored_files (owner_user_id, original_name, storage_name, mime_type, size_bytes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      ownerUserId,
+      cleanUploadedFileName(file.originalname),
+      path.basename(file.path),
+      allowedUploads.get(extension),
+      file.size,
+      databaseTimestamp()
+    );
+    return Number(result.lastInsertRowid);
+  });
+}
+
+function getFileLinks(query, ...parameters) {
+  return db.prepare(query).all(...parameters).map((file) => ({
+    id: file.id,
+    name: file.original_name,
+    size: file.size_bytes,
+    url: `/api/files/${file.id}`
+  }));
 }
 
 function getLocalParts(date = new Date()) {
@@ -209,7 +395,7 @@ app.use("/api", (req, res, next) => {
   const match = cookie.match(/(?:^|;\s*)nstp_session=([^;]+)/);
   if (!match) return next();
   const session = db.prepare(`
-    SELECT sessions.csrf_token, users.id, users.username, users.full_name, users.role, users.section_id,
+    SELECT sessions.csrf_token, users.id, users.username, users.full_name, users.role, users.program, users.section_id,
            sections.name AS section_name
     FROM sessions JOIN users ON users.id = sessions.user_id
     LEFT JOIN sections ON sections.id = users.section_id
@@ -221,6 +407,7 @@ app.use("/api", (req, res, next) => {
       username: session.username,
       fullName: session.full_name,
       role: session.role,
+      program: session.program,
       sectionId: session.section_id,
       sectionName: session.section_name
     };
@@ -262,7 +449,8 @@ function requireAttendanceScanner(req, res, next) {
 
 app.use("/api", (req, res, next) => {
   if (req.method === "GET" || req.path === "/setup" || req.path === "/login" ||
-      req.path === "/demo-login" || req.path === "/logout") {
+      req.path === "/demo-login" || req.path === "/logout" || req.path === "/signup" ||
+      req.path === "/setup-password") {
     return next();
   }
   if (!req.user) return res.status(401).json({ error: "Please sign in." });
@@ -312,6 +500,61 @@ app.post("/api/login", (req, res) => {
     return res.status(401).json({ error: "Incorrect username or password." });
   }
   createSession(req, res, user.id);
+  res.json({ ok: true });
+});
+
+app.post("/api/signup", asyncRoute(async (req, res) => {
+  const mail = getMailTransport();
+  if (!mail) {
+    return res.status(503).json({ error: "Account setup email is unavailable. The administrator must configure SMTP mail delivery." });
+  }
+  const body = req.body || {};
+  const email = normalizeInstitutionalEmail(typeof body.email === "string" ? body.email : "");
+  const fullName = fullNameFromParts(body).trim();
+  if (!validInstitutionalEmail(email) || !validName(fullName) || !validNameParts(body)) {
+    return res.status(400).json({ error: "Enter the institutional email and name used by your student account." });
+  }
+  const user = db.prepare(`
+    SELECT id, full_name FROM users
+    WHERE username = ? COLLATE NOCASE AND role = 'student' AND full_name = ? COLLATE NOCASE
+  `).get(email, fullName);
+  if (user) {
+    const token = crypto.randomBytes(32).toString("base64url");
+    db.prepare("DELETE FROM account_setup_tokens WHERE user_id = ?").run(user.id);
+    db.prepare("INSERT INTO account_setup_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+      .run(tokenHash(token), user.id, Date.now() + 30 * 60 * 1000);
+    const baseUrl = (process.env.APP_BASE_URL || `http://localhost:${port}`).replace(/\/+$/, "");
+    const setupUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
+    try {
+      await mail.transport.sendMail({
+        from: mail.from,
+        to: email,
+        subject: "Set up your NSTP attendance account",
+        text: `Hello ${user.full_name},\n\nUse this single-use link to set or reset your NSTP attendance password. It expires in 30 minutes:\n${setupUrl}\n\nIf you did not request this, you can ignore this email.`
+      });
+    } catch (error) {
+      db.prepare("DELETE FROM account_setup_tokens WHERE token_hash = ?").run(tokenHash(token));
+      throw error;
+    }
+  }
+  res.json({ ok: true, message: "If a matching student account exists, an account setup link has been sent to its institutional email." });
+}));
+
+app.post("/api/setup-password", (req, res) => {
+  const token = typeof req.body?.token === "string" ? req.body.token : "";
+  const password = req.body?.password;
+  if (!token || !validPassword(password)) {
+    return res.status(400).json({ error: "Use a valid setup link and a password of at least 10 characters." });
+  }
+  const tokenDigest = tokenHash(token);
+  const setupToken = db.prepare(`
+    SELECT user_id FROM account_setup_tokens WHERE token_hash = ? AND expires_at > ?
+  `).get(tokenDigest, Date.now());
+  if (!setupToken) return res.status(400).json({ error: "This account setup link is invalid or expired. Request a new link." });
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?")
+    .run(hashPassword(password), setupToken.user_id);
+  db.prepare("DELETE FROM account_setup_tokens WHERE user_id = ?").run(setupToken.user_id);
+  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(setupToken.user_id);
   res.json({ ok: true });
 });
 
@@ -565,7 +808,7 @@ app.get("/api/users", requireAuth, (req, res) => {
     parameters = [req.user.id];
   }
   const users = db.prepare(`
-    SELECT users.id, users.username, users.full_name, users.role, users.section_id,
+    SELECT users.id, users.username, users.full_name, users.role, users.program, users.section_id,
            sections.name AS section_name, users.qr_token,
            CASE WHEN scanner_permissions.student_user_id IS NULL THEN 0 ELSE 1 END AS can_scan
     FROM users LEFT JOIN sections ON sections.id = users.section_id
@@ -580,11 +823,34 @@ app.get("/api/users", requireAuth, (req, res) => {
   })));
 });
 
+app.get("/api/users/:id/report", requireAuth, (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Staff access is required to view student reports." });
+  }
+  const studentId = Number(req.params.id);
+  const student = db.prepare(`
+    SELECT users.id, users.username, users.full_name, users.program, users.created_at,
+           sections.name AS section_name, users.section_id
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    WHERE users.id = ? AND users.role = 'student'
+  `).get(studentId);
+  if (!student) return res.status(404).json({ error: "Student not found." });
+  if (req.user.role === "facilitator" && student.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can view reports only for students in your assigned section." });
+  }
+  const records = db.prepare(`
+    SELECT session_date, semester, check_in, check_out, status, voided_at
+    FROM attendance WHERE user_id = ? ORDER BY session_date DESC
+  `).all(studentId);
+  res.json({ student, records });
+});
+
 app.post("/api/users", requireAuth, (req, res) => {
   const body = req.body || {};
   const isAdmin = req.user.role === "admin";
   const isFacilitator = req.user.role === "facilitator";
   const role = isFacilitator ? "student" : body.role;
+  const program = body.program === undefined || body.program === "" ? "CWTS" : body.program;
   const email = body.email;
   const password = body.password;
   const sectionId = body.sectionId;
@@ -596,7 +862,8 @@ app.post("/api/users", requireAuth, (req, res) => {
     return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
   }
   if (!validInstitutionalEmail(email) || !validName(fullName) || !validPassword(password) || !validNameParts(body) ||
-      !["student", "facilitator", "admin"].includes(role)) {
+      !["student", "facilitator", "admin"].includes(role) ||
+      (role === "student" && !["CWTS", "LTS"].includes(program))) {
     return res.status(400).json({ error: "Enter a valid institutional email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   let numericSectionId = null;
@@ -614,10 +881,10 @@ app.post("/api/users", requireAuth, (req, res) => {
   const qrToken = role === "student" ? crypto.randomBytes(24).toString("base64url") : null;
   try {
     const result = db.prepare(`
-      INSERT INTO users (username, full_name, password_hash, role, section_id, qr_token, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(username, fullName.trim(), hashPassword(password), role, numericSectionId, qrToken, databaseTimestamp());
-    res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role });
+      INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(username, fullName.trim(), hashPassword(password), role, role === "student" ? program : "CWTS", numericSectionId, qrToken, databaseTimestamp());
+    res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role, ...(role === "student" ? { program } : {}) });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
       return res.status(409).json({ error: "That institutional email is already in use." });
@@ -681,11 +948,11 @@ function isValidTimeString(value) {
   return typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
-function getSessionSchedule(date) {
+function getSessionSchedule(date, program = "CWTS") {
   const saved = db.prepare(`
     SELECT check_in_start, on_time_until, check_out_start, check_out_end
-    FROM session_schedules WHERE session_date = ?
-  `).get(date);
+    FROM session_schedules WHERE session_date = ? AND program = ?
+  `).get(date, program);
   return {
     date,
     configured: Boolean(saved),
@@ -703,13 +970,17 @@ function formatTimeLabel(value) {
 
 app.get("/api/session-schedule", requireAuth, (req, res) => {
   const date = typeof req.query.date === "string" ? req.query.date : "";
+  const program = typeof req.query.program === "string" ? req.query.program : "CWTS";
   if (!isValidDateString(date)) return res.status(400).json({ error: "Choose a valid attendance date." });
-  res.json(getSessionSchedule(date));
+  if (!["CWTS", "LTS"].includes(program)) return res.status(400).json({ error: "Choose CWTS or LTS." });
+  res.json(getSessionSchedule(date, program));
 });
 
 app.put("/api/session-schedule", requireAdmin, (req, res) => {
   const { date, checkInStart, onTimeUntil, checkOutStart, checkOutEnd } = req.body || {};
+  const program = req.body?.program || "CWTS";
   if (!isValidDateString(date)) return res.status(400).json({ error: "Choose a valid attendance date." });
+  if (!["CWTS", "LTS"].includes(program)) return res.status(400).json({ error: "Choose CWTS or LTS." });
   if (![checkInStart, onTimeUntil, checkOutStart, checkOutEnd].every(isValidTimeString)) {
     return res.status(400).json({ error: "Enter all session times in a valid 24-hour time format." });
   }
@@ -718,15 +989,15 @@ app.put("/api/session-schedule", requireAdmin, (req, res) => {
   }
   db.prepare(`
     INSERT INTO session_schedules
-      (session_date, check_in_start, on_time_until, check_out_start, check_out_end)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(session_date) DO UPDATE SET
+      (session_date, program, check_in_start, on_time_until, check_out_start, check_out_end)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(session_date, program) DO UPDATE SET
       check_in_start = excluded.check_in_start,
       on_time_until = excluded.on_time_until,
       check_out_start = excluded.check_out_start,
       check_out_end = excluded.check_out_end
-  `).run(date, checkInStart, onTimeUntil, checkOutStart, checkOutEnd);
-  res.json({ ok: true, ...getSessionSchedule(date) });
+  `).run(date, program, checkInStart, onTimeUntil, checkOutStart, checkOutEnd);
+  res.json({ ok: true, ...getSessionSchedule(date, program) });
 });
 
 app.get("/api/attendance", requireAuth, (req, res) => {
@@ -742,33 +1013,60 @@ app.get("/api/attendance", requireAuth, (req, res) => {
     visibilityParameters = [req.user.sectionId || -1];
   }
   const rows = db.prepare(`
-    SELECT users.id AS user_id, users.full_name, users.username, sections.name AS section_name,
+    SELECT users.id AS user_id, users.full_name, users.username, users.program, sections.name AS section_name,
            users.created_at, attendance.check_in, attendance.check_out, attendance.status,
-           attendance.semester,
-           attendance.voided_at
+           attendance.semester, attendance.voided_at,
+           latest_void_request.id AS void_request_id,
+           latest_void_request.status AS void_request_status
     FROM users LEFT JOIN sections ON sections.id = users.section_id
     LEFT JOIN attendance ON attendance.user_id = users.id AND attendance.session_date = ?
+    LEFT JOIN attendance_void_requests AS latest_void_request
+      ON latest_void_request.id = (
+        SELECT id FROM attendance_void_requests
+        WHERE attendance_id = attendance.id
+        ORDER BY id DESC LIMIT 1
+      )
     WHERE users.role = 'student' AND ${visibilityFilter}
     ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
   `).all(requestedDate, ...visibilityParameters);
   const currentSession = sessionDateAndClock();
   const today = currentSession.date;
-  const schedule = getSessionSchedule(requestedDate);
+  const schedules = {
+    CWTS: getSessionSchedule(requestedDate, "CWTS"),
+    LTS: getSessionSchedule(requestedDate, "LTS")
+  };
+  const schedule = schedules.CWTS;
   const canVoidSection = requestedDate <= today && (
     req.user.role === "admin" ||
-    req.user.role === "facilitator" ||
-    (req.user.role === "student" && hasScannerPermission(req.user.id, req.user.sectionId))
+    req.user.role === "facilitator"
   );
-  const voidableStudents = req.user.role === "student" && canVoidSection
+  const voidRequestScope = req.user.role === "facilitator" ? "users.section_id = ?" : "1 = 1";
+  const voidRequestParameters = req.user.role === "facilitator" ? [req.user.sectionId || -1] : [];
+  const voidRequests = ["admin", "facilitator"].includes(req.user.role)
     ? db.prepare(`
-      SELECT users.id AS user_id, users.full_name, users.username, sections.name AS section_name,
+      SELECT requests.id, requests.requested_at, attendance.session_date, attendance.status,
+             attendance.check_in, attendance.check_out, users.id AS user_id,
+             users.full_name, users.username, sections.name AS section_name
+      FROM attendance_void_requests AS requests
+      JOIN attendance ON attendance.id = requests.attendance_id
+      JOIN users ON users.id = attendance.user_id
+      LEFT JOIN sections ON sections.id = users.section_id
+      WHERE requests.status = 'pending' AND attendance.voided_at IS NULL
+        AND ${voidRequestScope}
+      ORDER BY requests.requested_at, users.full_name COLLATE NOCASE
+    `).all(...voidRequestParameters)
+    : [];
+  const sectionAttendance = req.user.role === "student" && hasScannerPermission(req.user.id, req.user.sectionId)
+    ? db.prepare(`
+      SELECT users.id AS user_id, users.full_name, users.username, users.program, sections.name AS section_name,
              attendance.check_in, attendance.check_out, attendance.status, attendance.semester
       FROM attendance JOIN users ON users.id = attendance.user_id
       LEFT JOIN sections ON sections.id = users.section_id
       WHERE attendance.session_date = ? AND attendance.voided_at IS NULL
+        AND attendance.status IN ('present', 'late')
         AND users.role = 'student' AND users.section_id = ?
       ORDER BY users.full_name COLLATE NOCASE
-    `).all(requestedDate, req.user.sectionId).map((row) => ({ ...row, attendance: row.status, can_void: true }))
+    `).all(requestedDate, req.user.sectionId).map((row) => ({ ...row, attendance: row.status, can_void: false }))
     : [];
   const pastRecords = db.prepare(`
     SELECT user_id, session_date, status FROM attendance
@@ -782,8 +1080,11 @@ app.get("/api/attendance", requireAuth, (req, res) => {
   res.json({
     date: requestedDate,
     canVoidSection,
-    voidableStudents,
+    canRequestVoid: req.user.role === "student",
+    voidRequests,
+    sectionAttendance,
     schedule,
+    schedules,
     students: rows.map((row) => {
       const history = recordsByUser.get(row.user_id) || [];
       const enrolledDate = new Intl.DateTimeFormat("en-CA", { timeZone })
@@ -800,10 +1101,13 @@ app.get("/api/attendance", requireAuth, (req, res) => {
         user_id: row.user_id,
         full_name: row.full_name,
         username: row.username,
+        program: row.program,
         section_name: row.section_name,
         semester: row.semester,
         check_in: row.check_in,
         check_out: row.check_out,
+        void_request_id: row.void_request_id,
+        void_request_status: row.void_request_status,
         attendanceMark: row.voided_at ? null : row.status,
         attendance,
         can_void: Boolean(canVoidSection && row.status && !row.voided_at),
@@ -928,7 +1232,10 @@ app.get("/api/attendance/semester", requireAuth, (req, res) => {
   });
 });
 
-app.post("/api/attendance/:studentId/void", requireAttendanceScanner, (req, res) => {
+app.post("/api/attendance/:studentId/void", requireAuth, (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only a facilitator or admin can void attendance." });
+  }
   const date = req.body?.date;
   if (!isValidDateString(date)) {
     return res.status(400).json({ error: "Select a valid attendance date to void." });
@@ -949,12 +1256,104 @@ app.post("/api/attendance/:studentId/void", requireAttendanceScanner, (req, res)
     return res.status(409).json({ error: `No active attendance record was found for ${student.full_name} today.` });
   }
   const now = sessionNow();
-  const result = db.prepare("UPDATE attendance SET voided_at = ?, voided_by_user_id = ? WHERE id = ? AND voided_at IS NULL")
-    .run(now.toISOString(), req.user.id, existing.id);
+  const result = db.transaction(() => {
+    const voidResult = db.prepare("UPDATE attendance SET voided_at = ?, voided_by_user_id = ? WHERE id = ? AND voided_at IS NULL")
+      .run(now.toISOString(), req.user.id, existing.id);
+    if (voidResult.changes) {
+      db.prepare(`
+        UPDATE attendance_void_requests
+        SET status = 'approved', reviewed_by_user_id = ?, reviewed_at = ?
+        WHERE attendance_id = ? AND status = 'pending'
+      `).run(req.user.id, databaseTimestamp(now), existing.id);
+    }
+    return voidResult;
+  });
   if (!result.changes) {
     return res.status(409).json({ error: `The attendance for ${student.full_name} was already voided.` });
   }
   res.json({ ok: true, student: student.full_name, action: "VOID", date });
+});
+
+app.post("/api/attendance/:studentId/void-request", requireAuth, (req, res) => {
+  if (req.user.role !== "student") {
+    return res.status(403).json({ error: "Only students can request an attendance void." });
+  }
+  if (Number(req.params.studentId) !== req.user.id) {
+    return res.status(403).json({ error: "You can request a void only for your own attendance." });
+  }
+  const date = req.body?.date;
+  if (!isValidDateString(date)) {
+    return res.status(400).json({ error: "Select a valid attendance date to request a void." });
+  }
+  if (date > sessionDateAndClock().date) {
+    return res.status(400).json({ error: "Future attendance cannot be requested for a void." });
+  }
+  const attendance = db.prepare(`
+    SELECT id, voided_at FROM attendance WHERE user_id = ? AND session_date = ?
+  `).get(req.user.id, date);
+  if (!attendance || attendance.voided_at) {
+    return res.status(409).json({ error: "There is no active attendance record to request a void for." });
+  }
+  try {
+    const result = db.prepare(`
+      INSERT INTO attendance_void_requests (attendance_id, requested_by_user_id, requested_at, status)
+      VALUES (?, ?, ?, 'pending')
+    `).run(attendance.id, req.user.id, databaseTimestamp());
+    res.status(201).json({ id: Number(result.lastInsertRowid), status: "pending" });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return res.status(409).json({ error: "A void request for this attendance is already pending." });
+    }
+    throw error;
+  }
+});
+
+app.patch("/api/attendance/void-requests/:requestId", requireAuth, (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only a facilitator or admin can review attendance void requests." });
+  }
+  const status = req.body?.status;
+  if (!["approved", "rejected"].includes(status)) {
+    return res.status(400).json({ error: "Choose approved or rejected." });
+  }
+  const voidRequest = db.prepare(`
+    SELECT requests.id, requests.status, attendance.id AS attendance_id,
+           attendance.voided_at, users.full_name, users.section_id
+    FROM attendance_void_requests AS requests
+    JOIN attendance ON attendance.id = requests.attendance_id
+    JOIN users ON users.id = attendance.user_id
+    WHERE requests.id = ?
+  `).get(Number(req.params.requestId));
+  if (!voidRequest) return res.status(404).json({ error: "Attendance void request not found." });
+  if (req.user.role === "facilitator" && voidRequest.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can review void requests only for students in your assigned section." });
+  }
+  if (voidRequest.status !== "pending") {
+    return res.status(409).json({ error: "This attendance void request has already been reviewed." });
+  }
+  if (voidRequest.voided_at) {
+    return res.status(409).json({ error: "This attendance has already been voided." });
+  }
+
+  const now = sessionNow();
+  const review = db.transaction(() => {
+    if (status === "approved") {
+      const voidResult = db.prepare(`
+        UPDATE attendance SET voided_at = ?, voided_by_user_id = ?
+        WHERE id = ? AND voided_at IS NULL
+      `).run(now.toISOString(), req.user.id, voidRequest.attendance_id);
+      if (!voidResult.changes) return { changes: 0 };
+    }
+    return db.prepare(`
+      UPDATE attendance_void_requests
+      SET status = ?, reviewed_by_user_id = ?, reviewed_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(status, req.user.id, databaseTimestamp(now), voidRequest.id);
+  });
+  if (!review.changes) {
+    return res.status(409).json({ error: "This attendance void request has already been reviewed." });
+  }
+  res.json({ ok: true, status, student: voidRequest.full_name });
 });
 
 app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
@@ -981,7 +1380,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
   const time = new Intl.DateTimeFormat("en-CA", {
     timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   }).format(now);
-  const schedule = getSessionSchedule(date);
+  const schedule = getSessionSchedule(date, student.program);
   if (action === "in") {
     if (clock < `${schedule.checkInStart}:00`) {
       return res.status(400).json({ error: `Check-in opens at ${formatTimeLabel(schedule.checkInStart)}.` });
@@ -1003,7 +1402,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
         WHERE id = ?
       `).run(semester, time, status, existing.id);
     }
-    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "IN", time, status, date });
+    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "IN", time, status, date });
   }
   const hasActiveCheckIn = Boolean(existing?.check_in && !existing.voided_at);
   if (hasActiveCheckIn && existing.semester !== semester) {
@@ -1032,15 +1431,15 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
         VALUES (?, ?, ?, ?, 'late')
       `).run(student.id, date, semester, time);
     }
-    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "OUT", time, status: "late", date });
+    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: "late", date });
   }
   db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
-  res.json({ ok: true, student: student.full_name, studentNumber: student.username, semester, action: "OUT", time, status: existing.status, date });
+  res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: existing.status, date });
 });
 
 function findStudentByAttendanceCode(scanValue) {
   return db.prepare(`
-    SELECT users.id, users.full_name, users.username, users.section_id, sections.name AS section_name
+    SELECT users.id, users.full_name, users.username, users.program, users.section_id, sections.name AS section_name
     FROM users LEFT JOIN sections ON sections.id = users.section_id
     WHERE users.role = 'student' AND (users.qr_token = ? OR users.username = ?)
     ORDER BY CASE WHEN users.qr_token = ? THEN 0 ELSE 1 END
@@ -1089,67 +1488,294 @@ app.get("/api/barcode/:userId", requireAuth, requireStudentCodeAccess, asyncRout
 }));
 
 app.get("/api/assignments", requireAuth, (req, res) => {
-  const assignments = db.prepare(`
-    SELECT assignments.id, assignments.title, assignments.instructions, assignments.due_date,
-           submissions.content AS submission, submissions.submitted_at
-    FROM assignments LEFT JOIN submissions
-      ON submissions.assignment_id = assignments.id AND submissions.user_id = ?
-    ORDER BY assignments.created_at DESC
-  `).all(req.user.id);
-  if (req.user.role !== "admin") return res.json(assignments);
-  res.json(db.prepare(`
-    SELECT assignments.id, assignments.title, assignments.instructions, assignments.due_date,
-           assignments.created_at, COUNT(submissions.id) AS submission_count
-    FROM assignments LEFT JOIN submissions ON submissions.assignment_id = assignments.id
-    GROUP BY assignments.id ORDER BY assignments.created_at DESC
-  `).all());
+  const rows = req.user.role === "admin"
+    ? db.prepare(`
+      SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
+             assignments.due_date, assignments.created_at, COUNT(submissions.id) AS submission_count
+      FROM assignments LEFT JOIN submissions ON submissions.assignment_id = assignments.id
+      GROUP BY assignments.id ORDER BY assignments.created_at DESC
+    `).all()
+    : db.prepare(`
+      SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
+             assignments.due_date, submissions.content AS submission, submissions.submitted_at,
+             latest_submission.id AS submission_id
+      FROM assignments LEFT JOIN submissions
+        ON submissions.assignment_id = assignments.id AND submissions.user_id = ?
+      LEFT JOIN submission_history AS latest_submission
+        ON latest_submission.id = (
+          SELECT MAX(id) FROM submission_history
+          WHERE assignment_id = assignments.id AND user_id = ?
+        )
+      ORDER BY assignments.created_at DESC
+    `).all(req.user.id, req.user.id);
+  res.json(rows.map((item) => ({
+    ...item,
+    files: getFileLinks(`
+      SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+      FROM assignment_files JOIN stored_files ON stored_files.id = assignment_files.file_id
+      WHERE assignment_files.assignment_id = ?
+      ORDER BY stored_files.id
+    `, item.id),
+    submissionFiles: item.submission_id
+      ? getFileLinks(`
+        SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+        FROM submission_files JOIN stored_files ON stored_files.id = submission_files.file_id
+        WHERE submission_files.submission_id = ?
+        ORDER BY stored_files.id
+      `, item.submission_id)
+      : []
+  })));
 });
 
-app.post("/api/assignments", requireAdmin, (req, res) => {
-  const { title, instructions, dueDate } = req.body || {};
+app.post("/api/assignments", requireAdmin, upload.array("files", 3), (req, res) => {
+  const { title, instructions, openDate, dueDate } = req.body || {};
   if (typeof title !== "string" || title.trim().length < 1 || title.trim().length > 120 ||
       typeof instructions !== "string" || instructions.trim().length < 1 || instructions.trim().length > 5000 ||
-      (dueDate && !isValidDateString(dueDate))) {
-    return res.status(400).json({ error: "Enter a title, instructions, and an optional valid due date." });
+      (openDate && !isValidDateString(openDate)) || (dueDate && !isValidDateString(dueDate)) ||
+      (openDate && dueDate && openDate > dueDate)) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "Enter a title and instructions, and a valid open-to-due date range." });
   }
-  const result = db.prepare(
-    "INSERT INTO assignments (title, instructions, due_date, created_at) VALUES (?, ?, ?, ?)"
-  ).run(title.trim(), instructions.trim(), dueDate || null, databaseTimestamp());
+  if (!uploadedFilesAreValid(req.files)) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "One or more attachments do not match their file type." });
+  }
+  const result = db.prepare(`
+    INSERT INTO assignments (title, instructions, open_date, due_date, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(title.trim(), instructions.trim(), openDate || null, dueDate || null, databaseTimestamp());
+  const fileIds = saveUploadedFiles(req.files, req.user.id);
+  fileIds.forEach((fileId) => db.prepare(
+    "INSERT INTO assignment_files (assignment_id, file_id) VALUES (?, ?)"
+  ).run(Number(result.lastInsertRowid), fileId));
   res.status(201).json({ id: Number(result.lastInsertRowid) });
 });
 
-app.post("/api/assignments/:id/submissions", (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Please sign in." });
-  if (req.user.role !== "student") return res.status(403).json({ error: "Only students may submit assignments." });
+app.post("/api/assignments/:id/submissions", upload.array("files", 3), (req, res) => {
+  if (req.user.role !== "student") {
+    removeUploadedFiles(req.files);
+    return res.status(403).json({ error: "Only students may submit assignments." });
+  }
   const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
   const assignmentId = Number(req.params.id);
   if (!Number.isInteger(assignmentId) || content.length < 1 || content.length > 10000) {
+    removeUploadedFiles(req.files);
     return res.status(400).json({ error: "A response of 1–10,000 characters is required." });
   }
-  const assignment = db.prepare("SELECT due_date FROM assignments WHERE id = ?").get(assignmentId);
-  if (!assignment) return res.status(404).json({ error: "Assignment not found." });
+  const assignment = db.prepare("SELECT open_date, due_date FROM assignments WHERE id = ?").get(assignmentId);
   const today = sessionDateAndClock().date;
-  if (assignment.due_date && today > assignment.due_date) return res.status(400).json({ error: "The due date has passed; submissions are closed." });
+  if (!assignment) {
+    removeUploadedFiles(req.files);
+    return res.status(404).json({ error: "Assignment not found." });
+  }
+  if (!uploadedFilesAreValid(req.files)) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "One or more attachments do not match their file type." });
+  }
+  if (assignment.open_date && today < assignment.open_date) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "This assignment is not open yet." });
+  }
+  if (assignment.due_date && today > assignment.due_date) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "The due date has passed; submissions are closed." });
+  }
+  const submittedAt = databaseTimestamp();
+  const history = db.prepare(`
+    INSERT INTO submission_history (assignment_id, user_id, content, submitted_at)
+    VALUES (?, ?, ?, ?)
+  `).run(assignmentId, req.user.id, content, submittedAt);
   db.prepare(`
     INSERT INTO submissions (assignment_id, user_id, content, submitted_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(assignment_id, user_id) DO UPDATE SET content = excluded.content, submitted_at = excluded.submitted_at
-  `).run(assignmentId, req.user.id, content, databaseTimestamp());
+  `).run(assignmentId, req.user.id, content, submittedAt);
+  const fileIds = saveUploadedFiles(req.files, req.user.id);
+  fileIds.forEach((fileId) => db.prepare(
+    "INSERT INTO submission_files (submission_id, file_id) VALUES (?, ?)"
+  ).run(Number(history.lastInsertRowid), fileId));
   res.json({ ok: true });
 });
 
-app.get("/api/assignments/:id/submissions", requireAdmin, (req, res) => {
+app.get("/api/assignments/:id/submissions", requireAuth, (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Staff access is required to review submissions." });
+  }
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || !db.prepare("SELECT 1 FROM assignments WHERE id = ?").get(id)) {
     return res.status(404).json({ error: "Assignment not found." });
   }
-  res.json(db.prepare(`
-    SELECT users.full_name, users.username, sections.name AS section_name,
-           submissions.content, submissions.submitted_at
-    FROM submissions JOIN users ON users.id = submissions.user_id
+  let sectionFilter = "";
+  const parameters = [id];
+  if (req.user.role === "facilitator") {
+    sectionFilter = "AND users.section_id = ?";
+    parameters.push(req.user.sectionId || -1);
+  }
+  const rows = db.prepare(`
+    SELECT users.id AS user_id, users.full_name, users.username, sections.name AS section_name,
+           submission_history.id AS submission_id, submission_history.content, submission_history.submitted_at
+    FROM submission_history JOIN users ON users.id = submission_history.user_id
     LEFT JOIN sections ON sections.id = users.section_id
-    WHERE submissions.assignment_id = ?
-    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
-  `).all(id));
+    WHERE submission_history.assignment_id = ? ${sectionFilter}
+    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE, submission_history.submitted_at
+  `).all(...parameters);
+  res.json(rows.map((item) => ({
+    ...item,
+    files: getFileLinks(`
+      SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+      FROM submission_files JOIN stored_files ON stored_files.id = submission_files.file_id
+      WHERE submission_files.submission_id = ?
+      ORDER BY stored_files.id
+    `, item.submission_id)
+  })));
+});
+
+app.get("/api/assignments/:id/history", requireAuth, (req, res) => {
+  if (req.user.role !== "student") return res.status(403).json({ error: "Student access is required." });
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || !db.prepare("SELECT 1 FROM assignments WHERE id = ?").get(assignmentId)) {
+    return res.status(404).json({ error: "Assignment not found." });
+  }
+  const rows = db.prepare(`
+    SELECT id, content, submitted_at FROM submission_history
+    WHERE assignment_id = ? AND user_id = ? ORDER BY submitted_at
+  `).all(assignmentId, req.user.id);
+  res.json(rows.map((item) => ({
+    ...item,
+    files: getFileLinks(`
+      SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+      FROM submission_files JOIN stored_files ON stored_files.id = submission_files.file_id
+      WHERE submission_files.submission_id = ?
+      ORDER BY stored_files.id
+    `, item.id)
+  })));
+});
+
+app.get("/api/files/:id", requireAuth, (req, res) => {
+  const fileId = Number(req.params.id);
+  const file = db.prepare("SELECT * FROM stored_files WHERE id = ?").get(fileId);
+  if (!file) return res.status(404).json({ error: "Attachment not found." });
+  const assignmentFile = db.prepare("SELECT 1 FROM assignment_files WHERE file_id = ?").get(fileId);
+  const submissionOwner = db.prepare(`
+    SELECT users.id, users.section_id FROM submission_files
+    JOIN submission_history ON submission_history.id = submission_files.submission_id
+    JOIN users ON users.id = submission_history.user_id
+    WHERE submission_files.file_id = ?
+  `).get(fileId);
+  const excuseOwner = db.prepare(`
+    SELECT users.id, users.section_id FROM excuse_files
+    JOIN excuse_requests ON excuse_requests.id = excuse_files.excuse_id
+    JOIN users ON users.id = excuse_requests.user_id
+    WHERE excuse_files.file_id = ?
+  `).get(fileId);
+  const canAccessSubmission = submissionOwner && (
+    req.user.role === "admin" ||
+    (req.user.role === "facilitator" && req.user.sectionId === submissionOwner.section_id) ||
+    (req.user.role === "student" && req.user.id === submissionOwner.id)
+  );
+  const canAccessExcuse = excuseOwner && (
+    req.user.role === "admin" ||
+    (req.user.role === "facilitator" && req.user.sectionId === excuseOwner.section_id) ||
+    (req.user.role === "student" && req.user.id === excuseOwner.id)
+  );
+  if (!assignmentFile && !canAccessSubmission && !canAccessExcuse) {
+    return res.status(403).json({ error: "You cannot access this attachment." });
+  }
+  const filePath = path.join(uploadDirectory, file.storage_name);
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: "Attachment file is missing." });
+  res.type(file.mime_type).download(filePath, file.original_name);
+});
+
+app.get("/api/excuses", requireAuth, (req, res) => {
+  let where = "1 = 1";
+  const parameters = [];
+  if (req.user.role === "student") {
+    where = "excuse_requests.user_id = ?";
+    parameters.push(req.user.id);
+  } else if (req.user.role === "facilitator") {
+    where = "users.section_id = ?";
+    parameters.push(req.user.sectionId || -1);
+  }
+  const rows = db.prepare(`
+    SELECT excuse_requests.id, excuse_requests.session_date, excuse_requests.reason,
+           excuse_requests.status, excuse_requests.created_at, excuse_requests.reviewed_at,
+           users.id AS user_id, users.full_name, users.username, users.section_id,
+           sections.name AS section_name,
+           reviewer.full_name AS reviewer_name
+    FROM excuse_requests JOIN users ON users.id = excuse_requests.user_id
+    LEFT JOIN sections ON sections.id = users.section_id
+    LEFT JOIN users AS reviewer ON reviewer.id = excuse_requests.reviewed_by_user_id
+    WHERE ${where}
+    ORDER BY excuse_requests.created_at DESC
+  `).all(...parameters);
+  res.json(rows.map((item) => ({
+    ...item,
+    files: getFileLinks(`
+      SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+      FROM excuse_files JOIN stored_files ON stored_files.id = excuse_files.file_id
+      WHERE excuse_files.excuse_id = ?
+      ORDER BY stored_files.id
+    `, item.id)
+  })));
+});
+
+app.post("/api/excuses", upload.array("files", 3), (req, res) => {
+  if (req.user.role !== "student") {
+    removeUploadedFiles(req.files);
+    return res.status(403).json({ error: "Only students may submit excuse letters." });
+  }
+  const sessionDate = req.body?.sessionDate;
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  if (!isValidDateString(sessionDate) || sessionDate > sessionDateAndClock().date ||
+      reason.length < 1 || reason.length > 2000 || !req.files?.length) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "Enter a reason for a current or past date and attach 1–3 PDF, JPG, or PNG files (10 MiB each maximum)." });
+  }
+  const existing = db.prepare(`
+    SELECT id FROM excuse_requests
+    WHERE user_id = ? AND session_date = ? AND status IN ('pending', 'approved')
+  `).get(req.user.id, sessionDate);
+  if (existing) {
+    removeUploadedFiles(req.files);
+    return res.status(409).json({ error: "An excuse letter for this date is already pending or approved." });
+  }
+  if (!uploadedFilesAreValid(req.files)) {
+    removeUploadedFiles(req.files);
+    return res.status(400).json({ error: "One or more attachments do not match their file type." });
+  }
+  const result = db.prepare(`
+    INSERT INTO excuse_requests (user_id, session_date, reason, status, created_at)
+    VALUES (?, ?, ?, 'pending', ?)
+  `).run(req.user.id, sessionDate, reason, databaseTimestamp());
+  const fileIds = saveUploadedFiles(req.files, req.user.id);
+  fileIds.forEach((fileId) => db.prepare(
+    "INSERT INTO excuse_files (excuse_id, file_id) VALUES (?, ?)"
+  ).run(Number(result.lastInsertRowid), fileId));
+  res.status(201).json({ id: Number(result.lastInsertRowid), status: "pending" });
+});
+
+app.patch("/api/excuses/:id", requireAuth, (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only a facilitator or admin can review excuse letters." });
+  }
+  const status = req.body?.status;
+  if (!["approved", "rejected"].includes(status)) {
+    return res.status(400).json({ error: "Choose approved or rejected." });
+  }
+  const request = db.prepare(`
+    SELECT excuse_requests.id, excuse_requests.status, users.section_id
+    FROM excuse_requests JOIN users ON users.id = excuse_requests.user_id
+    WHERE excuse_requests.id = ?
+  `).get(Number(req.params.id));
+  if (!request) return res.status(404).json({ error: "Excuse letter not found." });
+  if (req.user.role === "facilitator" && request.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can review excuse letters only for students in your assigned section." });
+  }
+  if (request.status !== "pending") return res.status(409).json({ error: "This excuse letter has already been reviewed." });
+  db.prepare(`
+    UPDATE excuse_requests SET status = ?, reviewed_by_user_id = ?, reviewed_at = ?
+    WHERE id = ? AND status = 'pending'
+  `).run(status, req.user.id, databaseTimestamp(), request.id);
+  res.json({ ok: true, status });
 });
 
 app.use(express.static(path.join(__dirname, "public"), {
@@ -1166,6 +1792,17 @@ app.get("/{*path}", (req, res) => {
 app.use((error, req, res, next) => {
   console.error(error);
   if (res.headersSent) return next(error);
+  if (error instanceof multer.MulterError) {
+    const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    return res.status(status).json({
+      error: error.code === "LIMIT_FILE_SIZE"
+        ? "Attachments must be 10 MiB or smaller."
+        : "You can attach up to 3 files per upload."
+    });
+  }
+  if (error.message === "Only PDF, JPG, and PNG attachments are allowed.") {
+    return res.status(400).json({ error: error.message });
+  }
   res.status(500).json({ error: "An unexpected server error occurred." });
 });
 
@@ -1180,6 +1817,51 @@ async function start() {
   const userColumns = new Set(
     sqlDatabase.exec("PRAGMA table_info(users)")[0].values.map((column) => column[1])
   );
+  if (!userColumns.has("program")) {
+    sqlDatabase.exec("ALTER TABLE users ADD COLUMN program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS'))");
+  }
+  const assignmentColumns = new Set(
+    sqlDatabase.exec("PRAGMA table_info(assignments)")[0].values.map((column) => column[1])
+  );
+  if (!assignmentColumns.has("open_date")) {
+    sqlDatabase.exec("ALTER TABLE assignments ADD COLUMN open_date TEXT");
+  }
+  const scheduleColumns = new Set(
+    sqlDatabase.exec("PRAGMA table_info(session_schedules)")[0].values.map((column) => column[1])
+  );
+  if (!scheduleColumns.has("program")) {
+    sqlDatabase.exec(`
+      ALTER TABLE session_schedules RENAME TO session_schedules_legacy;
+      CREATE TABLE session_schedules (
+        session_date TEXT NOT NULL,
+        program TEXT NOT NULL CHECK (program IN ('CWTS', 'LTS')),
+        check_in_start TEXT NOT NULL,
+        on_time_until TEXT NOT NULL,
+        check_out_start TEXT NOT NULL,
+        check_out_end TEXT NOT NULL,
+        PRIMARY KEY (session_date, program)
+      );
+      INSERT INTO session_schedules
+        (session_date, program, check_in_start, on_time_until, check_out_start, check_out_end)
+      SELECT session_date, 'CWTS', check_in_start, on_time_until, check_out_start, check_out_end
+      FROM session_schedules_legacy;
+      INSERT INTO session_schedules
+        (session_date, program, check_in_start, on_time_until, check_out_start, check_out_end)
+      SELECT session_date, 'LTS', check_in_start, on_time_until, check_out_start, check_out_end
+      FROM session_schedules_legacy;
+      DROP TABLE session_schedules_legacy;
+    `);
+  }
+  sqlDatabase.exec(`
+    INSERT INTO submission_history (assignment_id, user_id, content, submitted_at)
+    SELECT submissions.assignment_id, submissions.user_id, submissions.content, submissions.submitted_at
+    FROM submissions
+    WHERE NOT EXISTS (
+      SELECT 1 FROM submission_history
+      WHERE submission_history.assignment_id = submissions.assignment_id
+        AND submission_history.user_id = submissions.user_id
+    )
+  `);
   if (!userColumns.has("qr_token")) {
     sqlDatabase.exec("ALTER TABLE users ADD COLUMN qr_token TEXT");
   }

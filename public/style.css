@@ -137,12 +137,23 @@ tbody tr:last-child td { border-bottom: 0; }
 .date-input.attendance-date-filter:hover { border-color: #5c9474; background: #f3faf5; }
 .date-input.attendance-date-filter:focus { border-color: var(--green); background: white; box-shadow: 0 0 0 3px #245c4320; }
 .date-input.attendance-date-filter::-webkit-calendar-picker-indicator { cursor: pointer; }
+.submission-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.submission-section-heading { margin: 0 0 16px; }
+.submission-section-heading h2 { margin: 0 0 5px; font: 700 17px "Segoe UI", Arial, sans-serif; }
+.submission-section-heading p { margin: 0; color: var(--muted); font-size: 11px; }
 .assignment-list { display: grid; gap: 12px; }
 .assignment-card { padding: 17px; }
 .assignment-top { display: flex; justify-content: space-between; gap: 16px; }
 .assignment-card h3 { margin: 0 0 6px; font: 700 14px "Segoe UI", Arial, sans-serif; }
 .assignment-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
 .assignment-meta { margin-top: 11px; color: #859088; font-size: 10px; }
+.attachment-list { display: grid; gap: 6px; margin-top: 12px; font-size: 11px; }
+.attachment-list a { width: fit-content; color: var(--green-dark); font-weight: 600; overflow-wrap: anywhere; }
+.submission-history-list { max-height: 55vh; overflow-y: auto; margin: 16px 0; }
+.submission-history-list .panel { margin-bottom: 10px; }
+.submission-history-list p { margin: 10px 0; color: var(--ink); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-schedule-form { padding-top: 14px; border-top: 1px solid var(--line); }
+.session-schedule-form h3 { margin: 0 0 12px; font-size: 13px; }
 .assignment-card form { margin-top: 14px; }
 .assignment-card textarea { width: 100%; min-height: 95px; margin-bottom: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 11px; resize: vertical; }
 .scanner-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(250px, .9fr); gap: 16px; }

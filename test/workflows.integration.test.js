@@ -20,6 +20,53 @@ async function findAvailablePort() {
   return port;
 }
 
+async function startFakeSmtp() {
+  const messages = [];
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    let inMessage = false;
+    let message = "";
+    socket.write("220 test.local ESMTP\r\n");
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString();
+      while (buffer.includes("\r\n")) {
+        const boundary = buffer.indexOf("\r\n");
+        const line = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (inMessage) {
+          if (line === ".") {
+            inMessage = false;
+            messages.push(message);
+            message = "";
+            socket.write("250 2.0.0 queued\r\n");
+          } else {
+            message += `${line}\n`;
+          }
+        } else if (/^(EHLO|HELO)\b/i.test(line)) {
+          socket.write("250-test.local\r\n250 PIPELINING\r\n");
+        } else if (/^DATA\b/i.test(line)) {
+          inMessage = true;
+          socket.write("354 continue\r\n");
+        } else if (/^QUIT\b/i.test(line)) {
+          socket.write("221 bye\r\n");
+          socket.end();
+        } else {
+          socket.write("250 ok\r\n");
+        }
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    port: server.address().port,
+    messages,
+    close: () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  };
+}
+
 async function waitForApp(baseUrl, childProcess, getOutput) {
   const deadline = Date.now() + 15000;
   let lastError;
@@ -45,14 +92,14 @@ function createClient(baseUrl) {
     async request(route, { method = "GET", body } = {}) {
       const headers = {};
       if (cookie) headers.Cookie = cookie;
-      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (body !== undefined && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
       if (method !== "GET" && !["/api/setup", "/api/login"].includes(route)) {
         headers["X-CSRF-Token"] = csrfToken;
       }
       const response = await fetch(`${baseUrl}${route}`, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body)
+        body: body === undefined || body instanceof FormData ? body : JSON.stringify(body)
       });
       const setCookie = response.headers.get("set-cookie");
       if (setCookie) cookie = setCookie.split(";")[0];
@@ -89,6 +136,8 @@ async function signIn(client, username, password) {
 test("admin, facilitator, and student workflows share scoped attendance and submissions", async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "nstp-workflows-"));
   const port = await findAvailablePort();
+  const smtp = await startFakeSmtp();
+  const baseUrl = `http://127.0.0.1:${port}`;
   let processOutput = "";
   const appProcess = spawn(process.execPath, ["server.js"], {
     cwd: appDirectory,
@@ -98,7 +147,11 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
       PORT: String(port),
       ENABLE_DEMO_LOGIN: "false",
       NODE_ENV: "test",
-      NSTP_TEST_NOW: "2026-12-04T23:45:00.000Z"
+      NSTP_TEST_NOW: "2026-12-04T23:45:00.000Z",
+      SMTP_HOST: "127.0.0.1",
+      SMTP_PORT: String(smtp.port),
+      MAIL_FROM: "attendance@nstp.edu",
+      APP_BASE_URL: baseUrl
     },
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -111,10 +164,10 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
         appProcess.kill();
       });
     }
+    await smtp.close();
     fs.rmSync(dataDirectory, { recursive: true, force: true });
   });
 
-  const baseUrl = `http://127.0.0.1:${port}`;
   await waitForApp(baseUrl, appProcess, () => processOutput);
   const appPage = await fetch(baseUrl);
   assert.match(appPage.headers.get("cache-control") || "", /\bno-store\b/);
@@ -123,7 +176,13 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "POST",
     body: { email: "student@nstp.edu", firstName: "Student", lastName: "Example", password: "StudentPass123!" }
   });
-  assert.equal(disabledSignup.status, 401);
+  assert.equal(disabledSignup.status, 200);
+  assert.match(disabledSignup.data.message, /If a matching student account exists/);
+  const invalidSetupLink = await createClient(baseUrl).request("/api/setup-password", {
+    method: "POST",
+    body: { token: "invalid-token", password: "AValidPassword123!" }
+  });
+  assert.equal(invalidSetupLink.status, 400);
   const invalidSetup = await createClient(baseUrl).request("/api/setup", {
     method: "POST",
     body: { email: "not-an-email", firstName: "Test", lastName: "Admin", password: "AdminPass123!" }
@@ -389,7 +448,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
       firstName: "Test",
       password: "StudentPass123!",
       role: "student",
-      sectionId: sectionA.id
+      sectionId: sectionA.id,
+      program: "LTS"
     }
   })).data;
   const studentB = (await admin.request("/api/users", {
@@ -403,6 +463,28 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
       sectionId: sectionB.id
     }
   })).data;
+
+  const signupClient = createClient(baseUrl);
+  const signupResponse = await signupClient.request("/api/signup", {
+    method: "POST",
+    body: { email: "TEST.STUDENTA@NSTP.EDU", firstName: "Test", lastName: "Student A" }
+  });
+  assert.equal(signupResponse.status, 200, signupResponse.data.error);
+  assert.equal(smtp.messages.length, 1);
+  assert.doesNotMatch(smtp.messages[0], /StudentPass123!/);
+  const decodedEmail = smtp.messages[0].replace(/=\r?\n/g, "").replace(/=3D/g, "=");
+  const setupLink = decodedEmail.match(/http:\/\/127\.0\.0\.1:\d+\/reset-password\?token=([A-Za-z0-9_-]+)/);
+  assert.ok(setupLink, "setup email includes a single-use link");
+  const setPassword = await signupClient.request("/api/setup-password", {
+    method: "POST",
+    body: { token: setupLink[1], password: "ChangedStudentPass123!" }
+  });
+  assert.equal(setPassword.status, 200, setPassword.data.error);
+  const reusedSetupLink = await signupClient.request("/api/setup-password", {
+    method: "POST",
+    body: { token: setupLink[1], password: "AnotherStudentPass123!" }
+  });
+  assert.equal(reusedSetupLink.status, 400);
 
   const facilitatorClient = createClient(baseUrl);
   const facilitatorSession = await signIn(facilitatorClient, "test.facilitator@nstp.edu", "Facilitator123!");
@@ -457,14 +539,79 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(scheduleUpdate.status, 200, scheduleUpdate.data.error);
   const facilitatorSchedule = await facilitatorClient.request(`/api/session-schedule?date=${sessionDate}`);
   assert.equal(facilitatorSchedule.data.checkOutEnd, "11:00");
+  const ltsScheduleUpdate = await admin.request("/api/session-schedule", {
+    method: "PUT",
+    body: {
+      date: sessionDate,
+      program: "LTS",
+      checkInStart: "07:50",
+      onTimeUntil: "08:00",
+      checkOutStart: "10:30",
+      checkOutEnd: "11:00"
+    }
+  });
+  assert.equal(ltsScheduleUpdate.status, 200, ltsScheduleUpdate.data.error);
+  const ltsSchedule = await facilitatorClient.request(`/api/session-schedule?date=${sessionDate}&program=LTS`);
+  assert.equal(ltsSchedule.data.checkInStart, "07:50");
+  const ltsTooEarly = await facilitatorClient.request("/api/attendance/scan", {
+    method: "POST",
+    body: { studentIdNumber: "test.studenta@nstp.edu", action: "in" }
+  });
+  assert.equal(ltsTooEarly.status, 400);
+  const ltsScheduleReset = await admin.request("/api/session-schedule", {
+    method: "PUT",
+    body: {
+      date: sessionDate,
+      program: "LTS",
+      checkInStart: "07:30",
+      onTimeUntil: "08:00",
+      checkOutStart: "10:30",
+      checkOutEnd: "11:00"
+    }
+  });
+  assert.equal(ltsScheduleReset.status, 200);
 
+  const assignmentFiles = new FormData();
+  assignmentFiles.append("title", "Reflection");
+  assignmentFiles.append("instructions", "Write a reflection.");
+  assignmentFiles.append("openDate", "2026-12-01");
+  assignmentFiles.append("dueDate", "2026-12-08");
+  assignmentFiles.append("files", new Blob(["%PDF-1.4\nassignment prompt"], { type: "application/pdf" }), "prompt.pdf");
   const assignment = await admin.request("/api/assignments", {
     method: "POST",
-    body: { title: "Reflection", instructions: "Write a reflection.", dueDate: "" }
+    body: assignmentFiles
   });
   assert.equal(assignment.status, 201, assignment.data.error);
+  const invalidDateRange = await admin.request("/api/assignments", {
+    method: "POST",
+    body: { title: "Bad dates", instructions: "Invalid range.", openDate: "2026-12-09", dueDate: "2026-12-08" }
+  });
+  assert.equal(invalidDateRange.status, 400);
+  const invalidSignature = new FormData();
+  invalidSignature.append("title", "Invalid attachment");
+  invalidSignature.append("instructions", "This should fail.");
+  invalidSignature.append("files", new Blob(["not a PDF"], { type: "application/pdf" }), "fake.pdf");
+  const invalidFile = await admin.request("/api/assignments", { method: "POST", body: invalidSignature });
+  assert.equal(invalidFile.status, 400);
+  const tooManyFiles = new FormData();
+  tooManyFiles.append("title", "Too many files");
+  tooManyFiles.append("instructions", "This should fail.");
+  for (let index = 0; index < 4; index += 1) {
+    tooManyFiles.append("files", new Blob(["%PDF-1.4\nfile"], { type: "application/pdf" }), `file-${index}.pdf`);
+  }
+  const fileCountLimit = await admin.request("/api/assignments", { method: "POST", body: tooManyFiles });
+  assert.equal(fileCountLimit.status, 400);
+  const oversizedFile = new FormData();
+  oversizedFile.append("title", "Oversized file");
+  oversizedFile.append("instructions", "This should fail.");
+  oversizedFile.append("files", new Blob([
+    Buffer.from("%PDF-1.4\n"),
+    Buffer.alloc(10 * 1024 * 1024)
+  ], { type: "application/pdf" }), "oversized.pdf");
+  const fileSizeLimit = await admin.request("/api/assignments", { method: "POST", body: oversizedFile });
+  assert.equal(fileSizeLimit.status, 413);
   const studentClient = createClient(baseUrl);
-  const studentSession = await signIn(studentClient, "test.studenta@nstp.edu", "StudentPass123!");
+  const studentSession = await signIn(studentClient, "test.studenta@nstp.edu", "ChangedStudentPass123!");
   const permission = await facilitatorClient.request("/api/scanner-permissions", {
     method: "POST", body: { studentId: studentA.id }
   });
@@ -476,6 +623,19 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const studentBAfterGrant = await studentBClient.request("/api/me");
   assert.equal(studentBAfterGrant.data.user.canScan, false);
   const studentCodes = await admin.request("/api/users");
+  assert.equal(studentCodes.data.find((user) => user.id === studentA.id).program, "LTS");
+  const facilitatorReport = await facilitatorClient.request(`/api/users/${studentA.id}/report`);
+  assert.equal(facilitatorReport.status, 200, facilitatorReport.data.error);
+  assert.equal(facilitatorReport.data.student.program, "LTS");
+  const outOfSectionReport = await facilitatorClient.request(`/api/users/${studentB.id}/report`);
+  assert.equal(outOfSectionReport.status, 403);
+  const studentReportForbidden = await studentClient.request(`/api/users/${studentA.id}/report`);
+  assert.equal(studentReportForbidden.status, 403);
+  const assignmentListForStudent = await studentClient.request("/api/assignments");
+  assert.equal(assignmentListForStudent.data[0].files.length, 1);
+  const assignmentFile = await studentClient.requestAsset(assignmentListForStudent.data[0].files[0].url);
+  assert.equal(assignmentFile.status, 200);
+  assert.match(assignmentFile.contentType, /^application\/pdf/);
   const studentAQrToken = studentCodes.data.find((user) => user.id === studentA.id).qrToken;
   for (const route of [`/api/qr/${studentA.id}`, `/api/barcode/${studentA.id}`]) {
     const ownCode = await studentClient.requestAsset(route);
@@ -512,6 +672,26 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   });
   assert.equal(checkIn.status, 200, checkIn.data.error);
   assert.equal(checkIn.data.semester, 2);
+  const voidRequest = await studentClient.request(`/api/attendance/${studentA.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(voidRequest.status, 201, voidRequest.data.error);
+  assert.equal(voidRequest.data.status, "pending");
+  const duplicateVoidRequest = await studentClient.request(`/api/attendance/${studentA.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(duplicateVoidRequest.status, 409);
+  const otherStudentVoidRequest = await studentBClient.request(`/api/attendance/${studentA.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(otherStudentVoidRequest.status, 403);
+  const pendingStudentAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
+  assert.equal(pendingStudentAttendance.data.canRequestVoid, true);
+  assert.equal(pendingStudentAttendance.data.students[0].attendance, "present");
+  assert.equal(pendingStudentAttendance.data.students[0].void_request_status, "pending");
+  const pendingStaffAttendance = await facilitatorClient.request(`/api/attendance?date=${sessionDate}`);
+  assert.equal(pendingStaffAttendance.data.voidRequests[0].id, voidRequest.data.id);
+  assert.equal(pendingStaffAttendance.data.voidRequests[0].user_id, studentA.id);
   const semesterDuringSession = await admin.request("/api/attendance/semester?semester=2");
   assert.equal(semesterDuringSession.status, 200, `${JSON.stringify(semesterDuringSession.data)}\n${processOutput}`);
   const checkedInSemesterRow = semesterDuringSession.data.students.find((student) => student.user_id === studentA.id);
@@ -522,35 +702,102 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const firstSemesterDuringSession = await admin.request("/api/attendance/semester?semester=1");
   const firstSemesterStudent = firstSemesterDuringSession.data.students.find((student) => student.user_id === studentA.id);
   assert.equal(firstSemesterStudent.present, 0);
-  const facilitatorVoid = await facilitatorClient.request(`/api/attendance/${studentA.id}/void`, {
-    method: "POST", body: { date: sessionDate }
+  const unauthorizedVoidReview = await studentClient.request(`/api/attendance/void-requests/${voidRequest.data.id}`, {
+    method: "PATCH", body: { status: "approved" }
   });
-  assert.equal(facilitatorVoid.status, 200, facilitatorVoid.data.error);
-  assert.equal(facilitatorVoid.data.action, "VOID");
+  assert.equal(unauthorizedVoidReview.status, 403);
+  const approvedVoidRequest = await facilitatorClient.request(`/api/attendance/void-requests/${voidRequest.data.id}`, {
+    method: "PATCH", body: { status: "approved" }
+  });
+  assert.equal(approvedVoidRequest.status, 200, approvedVoidRequest.data.error);
+  const approvedStudentAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
+  assert.equal(approvedStudentAttendance.data.students[0].attendance, "voided");
   const duplicateVoid = await studentClient.request(`/api/attendance/${studentA.id}/void`, {
     method: "POST", body: { date: sessionDate }
   });
-  assert.equal(duplicateVoid.status, 409);
+  assert.equal(duplicateVoid.status, 403);
   const rescannedCheckIn = await studentClient.request("/api/attendance/scan", {
     method: "POST", body: { qrToken: studentAQrToken, action: "in" }
   });
   assert.equal(rescannedCheckIn.status, 200, rescannedCheckIn.data.error);
+  const rejectedVoidRequest = await studentClient.request(`/api/attendance/${studentA.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(rejectedVoidRequest.status, 201, rejectedVoidRequest.data.error);
+  const rejectedVoidReview = await facilitatorClient.request(`/api/attendance/void-requests/${rejectedVoidRequest.data.id}`, {
+    method: "PATCH", body: { status: "rejected" }
+  });
+  assert.equal(rejectedVoidReview.status, 200, rejectedVoidReview.data.error);
+  const rejectedStudentAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
+  assert.equal(rejectedStudentAttendance.data.students[0].attendance, "present");
+  assert.equal(rejectedStudentAttendance.data.students[0].void_request_status, "rejected");
   const studentVoid = await studentClient.request(`/api/attendance/${studentA.id}/void`, {
     method: "POST", body: { date: sessionDate }
   });
-  assert.equal(studentVoid.status, 200, studentVoid.data.error);
+  assert.equal(studentVoid.status, 403);
+  const facilitatorResvoid = await facilitatorClient.request(`/api/attendance/${studentA.id}/void`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(facilitatorResvoid.status, 200, facilitatorResvoid.data.error);
 
+  const firstSubmission = new FormData();
+  firstSubmission.append("content", "My first reflection response.");
+  firstSubmission.append("files", new Blob(["%PDF-1.4\nstudent attachment"], { type: "application/pdf" }), "work.pdf");
   const submission = await studentClient.request(`/api/assignments/${assignment.data.id}/submissions`, {
-    method: "POST", body: { content: "My reflection response." }
+    method: "POST", body: firstSubmission
   });
   assert.equal(submission.status, 200, submission.data.error);
+  const revisedSubmission = await studentClient.request(`/api/assignments/${assignment.data.id}/submissions`, {
+    method: "POST", body: { content: "My reflection response." }
+  });
+  assert.equal(revisedSubmission.status, 200, revisedSubmission.data.error);
   const studentAssignments = await studentClient.request("/api/assignments");
   assert.equal(studentAssignments.data[0].submission, "My reflection response.");
+  assert.equal(studentAssignments.data[0].submissionFiles.length, 0);
+  const submissionHistory = await studentClient.request(`/api/assignments/${assignment.data.id}/history`);
+  assert.equal(submissionHistory.status, 200);
+  assert.equal(submissionHistory.data.length, 2);
+  assert.equal(submissionHistory.data[0].files.length, 1);
+  const submissionFile = await studentClient.requestAsset(submissionHistory.data[0].files[0].url);
+  assert.equal(submissionFile.status, 200);
+  const otherStudentSubmissionFile = await studentBClient.requestAsset(submissionHistory.data[0].files[0].url);
+  assert.equal(otherStudentSubmissionFile.status, 403);
   const reviewedSubmissions = await admin.request(`/api/assignments/${assignment.data.id}/submissions`);
-  assert.equal(reviewedSubmissions.data.length, 1);
+  assert.equal(reviewedSubmissions.data.length, 2);
   assert.equal(reviewedSubmissions.data[0].full_name, "Test Student A");
   assert.equal(reviewedSubmissions.data[0].username, "test.studenta@nstp.edu");
   assert.equal(reviewedSubmissions.data[0].section_name, "Section A");
+
+  const excuseLetter = new FormData();
+  excuseLetter.append("sessionDate", "2026-12-04");
+  excuseLetter.append("reason", "I was ill.");
+  excuseLetter.append("files", new Blob(["%PDF-1.4\nmedical note"], { type: "application/pdf" }), "excuse.pdf");
+  const excuse = await studentClient.request("/api/excuses", { method: "POST", body: excuseLetter });
+  assert.equal(excuse.status, 201, excuse.data.error);
+  const facilitatorExcuses = await facilitatorClient.request("/api/excuses");
+  assert.equal(facilitatorExcuses.data.length, 1);
+  const excuseFile = await facilitatorClient.requestAsset(facilitatorExcuses.data[0].files[0].url);
+  assert.equal(excuseFile.status, 200);
+  const approvedExcuse = await facilitatorClient.request(`/api/excuses/${excuse.data.id}`, {
+    method: "PATCH", body: { status: "approved" }
+  });
+  assert.equal(approvedExcuse.status, 200, approvedExcuse.data.error);
+  const studentExcuses = await studentClient.request("/api/excuses");
+  assert.equal(studentExcuses.data[0].status, "approved");
+  assert.equal(studentExcuses.data[0].reviewer_name, "Test Facilitator");
+  const duplicateExcuse = await studentClient.request("/api/excuses", { method: "POST", body: excuseLetter });
+  assert.equal(duplicateExcuse.status, 409);
+
+  const rejectedLetter = new FormData();
+  rejectedLetter.append("sessionDate", "2026-12-03");
+  rejectedLetter.append("reason", "Another reason.");
+  rejectedLetter.append("files", new Blob(["%PDF-1.4\nnote"], { type: "application/pdf" }), "note.pdf");
+  const rejectedExcuse = await studentClient.request("/api/excuses", { method: "POST", body: rejectedLetter });
+  assert.equal(rejectedExcuse.status, 201);
+  const rejectDecision = await facilitatorClient.request(`/api/excuses/${rejectedExcuse.data.id}`, {
+    method: "PATCH", body: { status: "rejected" }
+  });
+  assert.equal(rejectDecision.status, 200, rejectDecision.data.error);
 
   const facilitatorAttendance = await facilitatorClient.request(`/api/attendance?date=${sessionDate}`);
   assert.equal(facilitatorAttendance.data.canVoidSection, true);
@@ -559,8 +806,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     ["cameron.sample@nstp.edu", "test.studenta@nstp.edu"]
   );
   const studentAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
-  assert.equal(studentAttendance.data.canVoidSection, true);
-  assert.deepEqual(studentAttendance.data.voidableStudents, []);
+  assert.equal(studentAttendance.data.canVoidSection, false);
+  assert.ok(Array.isArray(studentAttendance.data.sectionAttendance));
   assert.deepEqual(
     studentAttendance.data.students.map((student) => student.username),
     ["test.studenta@nstp.edu"]

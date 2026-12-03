@@ -287,9 +287,8 @@ function renderLogin() {
     <section class="auth-wrap signin-wrap">
       <div class="auth-card">
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
-        <div class="eyebrow" style="margin-top:24px">Saturday attendance</div>
-        <h1>Welcome back</h1>
-        <p>Sign in to view attendance, manage your class, or submit a reflection.</p>
+        <div class="eyebrow" style="margin-top:24px">NSTP ATTENDANCE</div>
+        <h1>Welcome</h1>
         <form id="login-form">
           <div class="field"><label for="login-username">Institutional email</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>

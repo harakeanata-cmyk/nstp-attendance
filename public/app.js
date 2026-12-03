@@ -1312,7 +1312,7 @@ async function renderRoster(main) {
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
-  const accountRows = users.map((user) => `<tr>
+  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}">
     <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
@@ -1350,8 +1350,10 @@ async function renderRoster(main) {
     </section>
     ${facilitatorPanel}
     ${unassignedPanel}
-    <section class="panel"><div class="panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p>${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div></div>
-      ${users.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${accountRows}</tbody></table></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
+    <section class="panel"><div class="panel-head accounts-panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p id="accounts-count">${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div>
+      ${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}
+    </div>
+      ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
     </section><div id="qr-modal-root"></div>`;
   const role = document.getElementById("account-role");
   if (role) {
@@ -1370,6 +1372,26 @@ async function renderRoster(main) {
     });
     updateAccountFields();
   }
+  document.getElementById("accounts-role-filter")?.addEventListener("change", (event) => {
+    const role = event.currentTarget.value;
+    const rows = [...document.querySelectorAll("#accounts-table-body tr")];
+    let visibleCount = 0;
+    rows.forEach((row) => {
+      const visible = role === "all" || row.dataset.accountRole === role;
+      row.classList.toggle("hidden", !visible);
+      if (visible) visibleCount += 1;
+    });
+    const table = document.getElementById("accounts-table-wrap");
+    const empty = document.getElementById("accounts-filter-empty");
+    const count = document.getElementById("accounts-count");
+    const roleLabel = role === "all" ? "total account" : `${role} account`;
+    table.classList.toggle("hidden", visibleCount === 0);
+    empty.classList.toggle("hidden", visibleCount !== 0);
+    empty.textContent = role === "all" ? "No accounts have been created." : `No ${roleLabel}s found.`;
+    count.textContent = role === "all"
+      ? `${visibleCount} total account${visibleCount === 1 ? "" : "s"}`
+      : `${visibleCount} ${roleLabel}${visibleCount === 1 ? "" : "s"}`;
+  });
   document.querySelectorAll("[data-assign-student]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
     const error = document.getElementById("unassigned-students-error");

@@ -90,6 +90,9 @@ button { cursor: pointer; }
 .stat-note { margin-top: 4px; color: #859088; font-size: 10px; }
 .panel { margin-bottom: 18px; padding: 20px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+.accounts-panel-head { flex-wrap: wrap; }
+.accounts-role-filter { display: grid; width: min(100%, 220px); gap: 5px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.accounts-role-filter select { min-height: 34px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: white; font-size: 11px; }
 .panel-head h2, .panel h2 { margin: 0; font: 700 15px "Segoe UI", Arial, sans-serif; }
 .panel-head p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .panel-actions { display: flex; align-items: center; gap: 8px; }

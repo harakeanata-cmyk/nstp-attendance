@@ -1600,7 +1600,7 @@ function renderAssignmentCard(item, admin) {
     ${attachmentLinks(item.files)}
     ${!unopened && !expired ? `<form data-submit-assignment="${item.id}"><label class="field"><span class="muted" style="font-size:11px;font-weight:700">${submitted ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your assignment or reflection…">${escapeHtml(item.submission || "")}</textarea></label>
       <div class="field"><label>Submission attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
-      ${attachmentLinks(item.submissionFiles)}<div class="submission-message"></div><button class="btn btn-primary btn-small" type="submit">${submitted ? "Update submission" : "Submit response"}</button></form>` : submitted ? `<div class="scan-result good" style="margin-top:12px">${escapeHtml(item.submission)}</div>${attachmentLinks(item.submissionFiles)}` : ""}
+      <div class="submission-message"></div><button class="btn btn-primary btn-small" type="submit">${submitted ? "Update submission" : "Submit response"}</button></form>` : submitted ? `<div class="scan-result good" style="margin-top:12px">${escapeHtml(item.submission)}</div>${attachmentLinks(item.submissionFiles)}` : ""}
     ${submitted ? `<button class="btn btn-secondary btn-small" style="margin-top:10px" data-submission-history="${item.id}" data-title="${escapeHtml(item.title)}">Submission history</button>` : ""}
   </article>`;
 }

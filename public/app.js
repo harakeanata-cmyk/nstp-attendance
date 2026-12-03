@@ -1578,8 +1578,16 @@ async function renderExcuses(main) {
 
 function attachmentLinks(files) {
   return files?.length
-    ? `<div class="attachment-list">${files.map((file) => `<a href="${escapeHtml(file.url)}" target="_blank" rel="noopener">${escapeHtml(file.name)} <span class="muted">(${(Number(file.size) / (1024 * 1024)).toFixed(2)} MiB)</span></a>`).join("")}</div>`
+    ? `<div class="attachment-list">${files.map((file) => `<a href="${escapeHtml(file.url)}" target="_blank" rel="noopener">${escapeHtml(file.name)} <span class="muted">(${formatFileSize(file.size)})</span></a>`).join("")}</div>`
     : "";
+}
+
+function formatFileSize(size) {
+  const bytes = Number(size);
+  if (!Number.isFinite(bytes) || bytes < 0) return "Unknown size";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function renderAssignmentCard(item, admin) {

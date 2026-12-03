@@ -294,6 +294,7 @@ app.post("/api/setup", (req, res) => {
     const result = db.prepare(
       "INSERT INTO users (username, full_name, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)"
     ).run(normalizeInstitutionalEmail(email), fullName.trim(), hashPassword(password), databaseTimestamp());
+    ensureDemoAccounts();
     createSession(req, res, Number(result.lastInsertRowid));
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That institutional email is already in use." });
@@ -335,10 +336,7 @@ app.post("/api/logout", (req, res) => {
 });
 
 function isDemoLoginEnabled() {
-  const explicitlyEnabled = process.env.ENABLE_DEMO_LOGIN === "true";
-  const enabledByDefault = process.env.NODE_ENV !== "production" &&
-    process.env.ENABLE_DEMO_LOGIN !== "false";
-  return explicitlyEnabled || enabledByDefault;
+  return process.env.ENABLE_DEMO_LOGIN !== "false";
 }
 
 function getDemoAccountsAvailable() {
@@ -352,6 +350,40 @@ function getDemoAccountsAvailable() {
     available[label] = Boolean(user);
   }
   return available;
+}
+
+function ensureDemoAccounts() {
+  if (!isDemoLoginEnabled()) return;
+  if (db.prepare("SELECT COUNT(*) AS count FROM users").get().count === 0) return;
+
+  const sectionNeeded = ["student", "facilitator"].some((role) => {
+    const account = demoAccounts[role];
+    return !db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+      .get(account.username, account.role);
+  });
+  let sectionId = null;
+  if (sectionNeeded) {
+    db.prepare("INSERT OR IGNORE INTO sections (name) VALUES (?)").run("Demo Section");
+    sectionId = db.prepare("SELECT id FROM sections WHERE name = ?").get("Demo Section").id;
+  }
+
+  for (const [label, account] of Object.entries(demoAccounts)) {
+    if (db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE")
+      .get(account.username)) continue;
+    const role = account.role;
+    db.prepare(`
+      INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
+      VALUES (?, ?, ?, ?, 'CWTS', ?, ?, ?)
+    `).run(
+      account.username,
+      `Demo ${label[0].toUpperCase()}${label.slice(1)}`,
+      hashPassword(crypto.randomBytes(32).toString("hex")),
+      role,
+      role === "student" || role === "facilitator" ? sectionId : null,
+      role === "student" ? crypto.randomBytes(24).toString("base64url") : null,
+      databaseTimestamp()
+    );
+  }
 }
 
 function createSession(req, res, userId) {
@@ -1178,6 +1210,7 @@ async function start() {
   if (!attendanceColumns.has("voided_by_user_id")) {
     sqlDatabase.exec("ALTER TABLE attendance ADD COLUMN voided_by_user_id INTEGER REFERENCES users(id)");
   }
+  ensureDemoAccounts();
   persistDatabase();
   app.listen(port, () => {
     console.log(`NSTP Attendance running at http://localhost:${port} (${timeZone})`);

@@ -442,7 +442,7 @@ async function showStudentReport(studentId, trigger) {
   state.studentReportTrigger = trigger;
   root.innerHTML = `<div class="modal-backdrop student-report-backdrop" id="student-report-backdrop">
     <section class="modal student-report-modal" role="dialog" aria-modal="true" aria-labelledby="student-report-modal-title">
-      <div class="student-report-modal-head"><h2 id="student-report-modal-title">Student report</h2><button type="button" class="btn btn-secondary btn-small" id="close-student-report">Close</button></div>
+      <div class="student-report-modal-head"><h2 id="student-report-modal-title">Student profile</h2><button type="button" class="btn btn-secondary btn-small" id="close-student-report">Close</button></div>
       <div id="student-report-modal-content" class="loading" aria-live="polite">Loading student report…</div>
     </section>
   </div>`;
@@ -455,7 +455,9 @@ async function showStudentReport(studentId, trigger) {
   try {
     const report = await request(`/api/users/${encodeURIComponent(studentId)}/report`);
     if (!root.isConnected || root.dataset.requestId !== String(requestId)) return;
-    document.getElementById("student-report-modal-content").innerHTML = studentReportContent(report);
+    const content = document.getElementById("student-report-modal-content");
+    content.className = "student-report-content";
+    content.innerHTML = studentReportContent(report);
   } catch (error) {
     if (!root.isConnected || root.dataset.requestId !== String(requestId)) return;
     const content = document.getElementById("student-report-modal-content");
@@ -481,26 +483,119 @@ window.addEventListener("keydown", (event) => {
 
 function studentReportContent(report) {
   const student = report.student;
-  const present = report.records.filter((record) => !record.voided_at && record.status === "present").length;
-  const late = report.records.filter((record) => !record.voided_at && record.status === "late").length;
-  const voided = report.records.filter((record) => record.voided_at).length;
-  return `<div class="student-report-profile">
-      <div class="eyebrow">Student profile</div>
-      <h3>${escapeHtml(student.full_name)}</h3>
-      <p>${escapeHtml(student.program)} · ${escapeHtml(student.section_name || "No section")} · ${escapeHtml(student.username)}</p>
-      <p>Enrolled ${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</p>
-    </div>
-    <div class="stats">
-      <article class="stat-card stat-card-primary"><div class="stat-label">Present</div><div class="stat-value">${present}</div></article>
-      <article class="stat-card stat-card-warning"><div class="stat-label">Late</div><div class="stat-value">${late}</div></article>
-      <article class="stat-card"><div class="stat-label">Voided by staff</div><div class="stat-value">${voided}</div></article>
-      <article class="stat-card"><div class="stat-label">Recorded sessions</div><div class="stat-value">${report.records.length}</div></article>
-    </div>
-    <h3 class="student-report-history-title">Attendance history</h3>
-    ${report.records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th></tr></thead><tbody>${report.records.map((record) => {
-    const mark = record.voided_at ? "voided" : record.status;
-    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.section_name || "—")}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${escapeHtml(mark)}">${escapeHtml(mark)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td><td>${Number(record.lates || 0)}</td><td>${Number(record.absences || 0)}</td></tr>`;
-  }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}`;
+  const records = report.records;
+  const categories = { present: 0, late: 0, absent: 0, voided: 0, other: 0 };
+  const colors = { present: "#61b98a", late: "#e5b64f", absent: "#d77975", voided: "#57a4c7", other: "#aebbb3" };
+  const statusOf = (record) => record.voided_at ? "voided" :
+    ["present", "late", "absent"].includes(record.status) ? record.status : "other";
+  records.forEach((record) => { categories[statusOf(record)] += 1; });
+  const activeRecords = categories.present + categories.late + categories.absent + categories.other;
+  const gradient = (segments, total) => {
+    if (!total) return "conic-gradient(#e8ede9 0% 100%)";
+    let position = 0;
+    const stops = segments.filter((segment) => segment.value > 0).map((segment) => {
+      const start = position;
+      position += segment.value / total * 100;
+      return `${segment.color} ${start}% ${position}%`;
+    });
+    return `conic-gradient(${stops.join(", ")})`;
+  };
+  const markSegments = ["present", "late", "absent", "other"].map((key) => ({
+    key, label: key === "other" ? "Other" : key[0].toUpperCase() + key.slice(1), value: categories[key], color: colors[key]
+  }));
+  const recordSegments = [
+    { key: "present", label: "Active", value: activeRecords, color: colors.present },
+    { key: "voided", label: "Voided", value: categories.voided, color: colors.voided }
+  ];
+  const monthly = new Map();
+  records.slice().reverse().forEach((record) => {
+    const key = record.session_date.slice(0, 7);
+    if (!monthly.has(key)) monthly.set(key, { present: 0, late: 0, absent: 0, voided: 0, other: 0 });
+    monthly.get(key)[statusOf(record)] += 1;
+  });
+  const months = [...monthly.entries()].slice(-6);
+  const maxMonthCount = Math.max(1, ...months.map(([, counts]) => Object.values(counts).reduce((sum, count) => sum + count, 0)));
+  const monthLabel = (key) => {
+    const [year, month] = key.split("-").map(Number);
+    return `${new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(year, month - 1, 1))} '${String(year).slice(-2)}`;
+  };
+  const recent = records.slice(0, 5);
+  const initials = student.full_name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  const standing = records[0];
+  return `<div class="student-dashboard">
+      <header class="student-profile-identity">
+        <div class="student-avatar" aria-hidden="true">${escapeHtml(initials)}</div>
+        <div class="student-profile-name">
+          <div class="eyebrow">Student profile</div>
+          <h3>${escapeHtml(student.full_name)}</h3>
+          <p>${escapeHtml(student.username)}</p>
+          <div class="student-profile-badges"><span class="badge">${escapeHtml(student.program)}</span><span class="badge">${escapeHtml(student.section_name || "No section")}</span></div>
+        </div>
+        <div class="student-enrollment"><span>Enrolled</span><strong>${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</strong></div>
+      </header>
+      <div class="student-profile-grid">
+        <aside class="student-profile-left">
+          <section class="student-report-card">
+            <h3 class="student-card-title">Student details</h3>
+            <dl class="student-detail-list">
+              <div><dt>Email / username</dt><dd>${escapeHtml(student.username)}</dd></div>
+              <div><dt>Program</dt><dd>${escapeHtml(student.program)}</dd></div>
+              <div><dt>Section</dt><dd>${escapeHtml(student.section_name || "No section")}</dd></div>
+              <div><dt>Semester</dt><dd>${standing ? semesterLabel(standing.semester) : "—"}</dd></div>
+              <div><dt>Late marks</dt><dd>${Number(standing?.lates || 0)}</dd></div>
+              <div><dt>Absences</dt><dd>${Number(standing?.absences || 0)}</dd></div>
+            </dl>
+          </section>
+          <section class="student-report-card">
+            <h3 class="student-card-title">Recent classes</h3>
+            ${recent.length ? `<ul class="student-recent-list">${recent.slice(0, 4).map((record) => {
+    const status = statusOf(record);
+    return `<li><span class="student-status-dot status-${status}"></span><span class="student-recent-date">${escapeHtml(displayDate(record.session_date))}</span><span class="badge ${status === "other" ? "" : status}">${escapeHtml(status)}</span></li>`;
+  }).join("")}</ul>` : `<p class="student-empty-note">No attendance sessions recorded.</p>`}
+          </section>
+        </aside>
+        <section class="student-profile-center">
+          <div class="student-chart-grid">
+            <article class="student-report-card student-chart-card">
+              <h3 class="student-card-title">Attendance marks</h3>
+              <div class="student-donut" style="--donut-chart:${gradient(markSegments, activeRecords)}"><div><strong>${activeRecords}</strong><span>active</span></div></div>
+              <ul class="student-chart-legend">${markSegments.filter((segment) => segment.value > 0).map((segment) => `<li><span style="--legend-color:${segment.color}"></span>${segment.label}<strong>${segment.value}</strong></li>`).join("") || `<li class="student-empty-note">No active attendance marks</li>`}</ul>
+            </article>
+            <article class="student-report-card student-chart-card">
+              <h3 class="student-card-title">Attendance records</h3>
+              <div class="student-donut" style="--donut-chart:${gradient(recordSegments, records.length)}"><div><strong>${records.length}</strong><span>records</span></div></div>
+              <ul class="student-chart-legend">${recordSegments.map((segment) => `<li><span style="--legend-color:${segment.color}"></span>${segment.label}<strong>${segment.value}</strong></li>`).join("")}</ul>
+            </article>
+          </div>
+          <section class="student-report-card student-monthly-card">
+            <h3 class="student-card-title">Attendance activity by month</h3>
+            ${months.length ? `<div class="student-month-chart" role="img" aria-label="Monthly attendance records for the last ${months.length} months">${months.map(([key, counts]) => {
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    const segments = ["present", "late", "absent", "voided", "other"].filter((status) => counts[status] > 0);
+    return `<div class="student-month-column" title="${escapeHtml(monthLabel(key))}: ${total} record${total === 1 ? "" : "s"}"><div class="student-month-stack">${segments.map((status) => `<span class="month-${status}" style="height:${counts[status] / maxMonthCount * 100}%"></span>`).join("")}</div><span class="student-month-label">${escapeHtml(monthLabel(key))}</span></div>`;
+  }).join("")}</div><ul class="student-chart-legend student-month-legend">${markSegments.filter((segment) => months.some(([, counts]) => counts[segment.key] > 0)).concat([{ key: "voided", label: "Voided", color: colors.voided }].filter((segment) => months.some(([, counts]) => counts.voided > 0))).map((segment) => `<li><span style="--legend-color:${segment.color}"></span>${segment.label}</li>`).join("")}</ul>` : `<p class="student-empty-note">Monthly attendance activity will appear here.</p>`}
+          </section>
+        </section>
+        <aside class="student-profile-right">
+          <section class="student-report-card student-activity-card">
+            <h3 class="student-card-title">Recent activity</h3>
+            ${recent.length ? `<ol class="student-activity-list">${recent.map((record) => {
+    const status = statusOf(record);
+    const timeLabel = record.check_in ? `IN ${displayTime(record.check_in)}` : "No check-in time";
+    const outLabel = record.check_out ? `OUT ${displayTime(record.check_out)}` : "No check-out";
+    return `<li><span class="student-status-dot status-${status}"></span><div><strong>${escapeHtml(displayDate(record.session_date))}</strong><span class="badge ${status === "other" ? "" : status}">${escapeHtml(status)}</span><p>${escapeHtml(timeLabel)} · ${escapeHtml(outLabel)}</p></div></li>`;
+  }).join("")}</ol>` : `<p class="student-empty-note">No recent attendance activity.</p>`}
+          </section>
+        </aside>
+      </div>
+      <section class="student-report-card student-history-card">
+        <h3 class="student-card-title">Attendance history</h3>
+        ${records.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th></tr></thead><tbody>${records.map((record) => {
+    const status = statusOf(record);
+    return `<tr><td>${escapeHtml(displayDate(record.session_date))}</td><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.section_name || "—")}</td><td>${semesterLabel(record.semester)}</td><td><span class="badge ${status === "other" ? "" : status}">${escapeHtml(status)}</span></td><td>${escapeHtml(displayTime(record.check_in))}</td><td>${escapeHtml(displayTime(record.check_out))}</td><td>${Number(record.lates || 0)}</td><td>${Number(record.absences || 0)}</td></tr>`;
+  }).join("")}</tbody></table></div>` : `<div class="empty">No attendance records have been recorded for this student.</div>`}
+      </section>
+    </div>`;
 }
 
 async function renderOverview(main) {

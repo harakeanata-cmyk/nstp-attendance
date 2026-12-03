@@ -1436,6 +1436,7 @@ async function renderSections(main) {
     <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Assign facilitators below; an existing assignment will move to the selected section.</p></div></div>
       ${sections.length ? `<div class="section-grid">${sections.map((section) => {
     const assignedFacilitators = facilitators.filter((facilitator) => facilitator.section_id === section.id);
+    const enrolledStudents = users.filter((user) => user.role === "student" && user.section_id === section.id);
     const facilitatorOptions = facilitators.map((facilitator) => `<option value="${facilitator.id}">${escapeHtml(facilitator.full_name)} · ${facilitator.section_name ? `currently ${escapeHtml(facilitator.section_name)}` : "unassigned"}</option>`).join("");
     const assignmentControl = facilitators.length
       ? `<form class="section-facilitator-form" data-section-facilitator="${section.id}">
@@ -1445,7 +1446,7 @@ async function renderSections(main) {
           <div class="form-error" role="alert"></div>
         </form>`
       : `<p class="section-facilitator-empty">Create a facilitator account in People first.</p>`;
-    return `<article class="section-card"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span>
+    return `<article class="section-card"><button class="section-card-summary" type="button" data-section-details="${section.id}" aria-label="View ${escapeHtml(section.name)} section details"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span></button>
       <div class="section-facilitator-list"><strong>Assigned facilitators</strong><span>${assignedFacilitators.length ? assignedFacilitators.map((facilitator) => `${escapeHtml(facilitator.full_name)} · ${escapeHtml(facilitator.username)}`).join(", ") : "No facilitator assigned"}</span></div>
       ${assignmentControl}
     </article>`;
@@ -1478,6 +1479,43 @@ async function renderSections(main) {
       button.disabled = false;
     }
   }));
+  document.querySelectorAll("[data-section-details]").forEach((button) => {
+    const section = sections.find((item) => String(item.id) === button.dataset.sectionDetails);
+    if (!section) return;
+    const assignedFacilitators = facilitators.filter((facilitator) => facilitator.section_id === section.id);
+    const enrolledStudents = users.filter((user) => user.role === "student" && user.section_id === section.id);
+    button.addEventListener("click", () => showSectionDetails(section, assignedFacilitators, enrolledStudents, button));
+  });
+}
+
+function showSectionDetails(section, facilitators, students, trigger) {
+  const facilitatorList = facilitators.length
+    ? `<ul class="section-details-facilitators">${facilitators.map((facilitator) => `<li><strong>${escapeHtml(facilitator.full_name)}</strong><span>${escapeHtml(facilitator.username)}</span></li>`).join("")}</ul>`
+    : `<p class="section-details-empty">No facilitator is assigned to this section.</p>`;
+  const studentList = students.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Program</th></tr></thead><tbody>${students.map((student) => `<tr><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.program || "CWTS")}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="section-details-empty">No students are enrolled in this section.</p>`;
+  const root = document.createElement("div");
+  root.className = "modal-backdrop section-details-backdrop";
+  root.innerHTML = `<section class="modal section-details-modal" role="dialog" aria-modal="true" aria-labelledby="section-details-title">
+    <div class="student-report-modal-head"><div><h2 id="section-details-title">${escapeHtml(section.name)}</h2><p class="section-details-count">${students.length} enrolled student${students.length === 1 ? "" : "s"}</p></div><button class="btn btn-secondary btn-small" type="button" data-close-section-details>Close</button></div>
+    <section class="section-details-group"><h3>Facilitator${facilitators.length === 1 ? "" : "s"}</h3>${facilitatorList}</section>
+    <section class="section-details-group"><h3>Enrolled students</h3>${studentList}</section>
+  </section>`;
+  document.body.appendChild(root);
+  const close = () => {
+    root.remove();
+    document.removeEventListener("keydown", handleKeydown);
+    if (trigger.isConnected) trigger.focus();
+  };
+  const handleKeydown = (event) => {
+    if (event.key === "Escape") close();
+  };
+  root.addEventListener("click", (event) => {
+    if (event.target === root || event.target.closest("[data-close-section-details]")) close();
+  });
+  document.addEventListener("keydown", handleKeydown);
+  root.querySelector("[data-close-section-details]").focus();
 }
 
 async function renderSubmissions(main) {

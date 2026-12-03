@@ -173,6 +173,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .scan-result.bad { color: var(--red); background: var(--red-light); }
 .section-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
 .section-card { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: white; }
+.section-card-summary { display: block; width: 100%; padding: 0; border: 0; color: var(--ink); background: transparent; text-align: left; cursor: pointer; }
+.section-card-summary:hover strong { color: var(--green-dark); }
+.section-card-summary:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .section-card strong { display: block; font-size: 12px; }
 .section-card span { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
 .section-facilitator-list { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -191,6 +194,17 @@ tbody tr:last-child td { border-bottom: 0; }
 .modal h2 { margin: 0 0 7px; font: 700 17px "Segoe UI", Arial, sans-serif; }
 .modal img { display: block; width: 240px; height: 240px; margin: 15px auto; }
 .code-modal { width: min(100%, 690px); }
+.section-details-backdrop { z-index: 20; }
+.section-details-modal { width: min(100%, 760px); max-height: calc(100vh - 36px); overflow: auto; text-align: left; }
+.section-details-modal .student-report-modal-head { margin-bottom: 16px; }
+.section-details-count, .section-details-empty { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.section-details-group { margin-top: 18px; }
+.section-details-group h3 { margin: 0 0 10px; font-size: 12px; }
+.section-details-facilitators { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.section-details-facilitators li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.section-details-facilitators li strong { font-size: 11px; }
+.section-details-facilitators li span { color: var(--muted); font-size: 10px; }
+.section-details-group .table-wrap { max-height: 45vh; overflow: auto; }
 .student-report-backdrop { z-index: 20; }
 .student-report-modal { width: min(100%, 1120px); max-height: calc(100vh - 36px); overflow: auto; text-align: left; }
 .activity-modal-backdrop { z-index: 20; }

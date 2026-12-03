@@ -338,7 +338,7 @@ function portalNavigation() {
   return [
     ["overview", "Overview"],
     ["attendance", "Attendance"],
-    ...(admin ? [["schedule", "Session times"], ["scanner", "QR scanner"], ["roster", "People"], ["sections", "Sections"]] : []),
+    ...(admin ? [["schedule", "Session times"], ["roster", "People"], ["sections", "Sections"]] : []),
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
@@ -628,7 +628,7 @@ async function renderOverview(main) {
   const shortcutsByRole = {
     student: ["attendance", ...(state.user.canScan ? ["scanner"] : []), "submissions"],
     facilitator: ["roster", "permissions", ...(state.user.sectionId ? ["scanner"] : [])],
-    admin: ["roster", "sections", "schedule", "scanner"]
+    admin: ["roster", "sections", "schedule"]
   };
   const nav = portalNavigation();
   const shortcuts = shortcutsByRole[role]

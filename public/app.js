@@ -506,7 +506,7 @@ function attendanceTable(students, own = false, allowVoid = false, allowVoidRequ
       <td>${escapeHtml(displayTime(student.check_in))}</td><td>${escapeHtml(displayTime(student.check_out))}</td>
       <td>${Number(student.lates || 0)}</td><td>${Number(student.absences || 0)}</td>
       ${allowVoid
-        ? `<td>${student.can_void ? `<button class="btn btn-danger btn-small" data-void-attendance="${Number(student.user_id)}" data-void-name="${escapeHtml(student.full_name)}" data-void-number="${escapeHtml(student.username)}">Void</button>` : "—"}</td>`
+        ? `<td>${student.void_request_status === "pending" ? `<span class="badge not-yet">Void requested</span> ` : ""}${student.can_void ? `<button class="btn btn-danger btn-small" data-void-attendance="${Number(student.user_id)}" data-void-name="${escapeHtml(student.full_name)}" data-void-number="${escapeHtml(student.username)}">Void</button>` : "—"}</td>`
         : allowVoidRequest
           ? `<td>${student.void_request_status === "pending"
             ? `<span class="badge not-yet">Pending staff review</span>`
@@ -521,7 +521,7 @@ function attendanceTable(students, own = false, allowVoid = false, allowVoidRequ
 function attendanceVoidRequestPanel(requests) {
   const content = requests.length
     ? `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
-        <div class="assignment-top"><div><h3>${escapeHtml(item.full_name)}</h3><div class="assignment-meta">${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · ${escapeHtml(displayDate(item.session_date))}</div></div><span class="badge not-yet">Pending</span></div>
+        <div class="assignment-top"><div><h3>${escapeHtml(item.full_name)}</h3><div class="assignment-meta">${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · ${escapeHtml(displayDate(item.session_date))}</div><div class="assignment-meta">Requested by ${escapeHtml(item.requested_by_name)} (${escapeHtml(item.requested_by_username)})</div></div><span class="badge not-yet">Pending</span></div>
         <p>Attendance: ${escapeHtml(item.status)} · IN ${escapeHtml(displayTime(item.check_in))} · OUT ${escapeHtml(displayTime(item.check_out))}</p>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-void="${item.id}" data-void-decision="approved">Approve void</button><button class="btn btn-danger btn-small" data-review-void="${item.id}" data-void-decision="rejected">Reject request</button></div>
       </article>`).join("")}</div>`
@@ -549,7 +549,8 @@ function sectionAttendanceRows(attendance) {
 
 function scannerAttendeeTable(students, isStudentScanner = false, date = "", requestTargetStudentId = null) {
   if (!students.length) return `<div class="empty">No students are marked present or late for this date.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th>${isStudentScanner ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  const showVoidStatus = !isStudentScanner && ["admin", "facilitator"].includes(state.user.role);
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th>${isStudentScanner || showVoidStatus ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
       <td>${escapeHtml(student.section_name || "—")}</td>
       <td>${semesterLabel(student.semester)}</td>
@@ -560,7 +561,7 @@ function scannerAttendeeTable(students, isStudentScanner = false, date = "", req
           : student.user_id === requestTargetStudentId && student.can_request_void
             ? `${student.void_request_status === "rejected" ? `<span class="badge absent">Request declined</span> ` : ""}<button class="btn btn-secondary btn-small" data-scanner-request-void="${Number(student.user_id)}" data-student-name="${escapeHtml(student.full_name)}" data-session-date="${escapeHtml(date)}">Request void</button>`
             : "—"
-        }</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+        }</td>` : showVoidStatus ? `<td>${student.void_request_status === "pending" ? `<span class="badge not-yet">Void requested</span>` : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function semesterAttendanceTable(students) {

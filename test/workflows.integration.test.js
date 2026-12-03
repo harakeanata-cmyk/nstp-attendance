@@ -759,6 +759,13 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const classmateSectionRow = classmateAttendance.data.sectionAttendance.find((student) => student.user_id === classmate.id);
   assert.equal(classmateSectionRow.void_request_status, "pending");
   assert.equal(classmateSectionRow.attendance, "present");
+  const facilitatorClassmateAttendance = await facilitatorClient.request(`/api/attendance?date=${sessionDate}`);
+  const facilitatorClassmateRow = facilitatorClassmateAttendance.data.students.find((student) => student.user_id === classmate.id);
+  assert.equal(facilitatorClassmateRow.void_request_status, "pending");
+  const facilitatorClassmateRequest = facilitatorClassmateAttendance.data.voidRequests.find((request) => request.id === classmateVoidRequest.data.id);
+  assert.equal(facilitatorClassmateRequest.full_name, classmate.full_name);
+  assert.equal(facilitatorClassmateRequest.requested_by_name, "Test Student A");
+  assert.equal(facilitatorClassmateRequest.requested_by_username, "test.studenta@nstp.edu");
 
   const firstSubmission = new FormData();
   firstSubmission.append("content", "My first reflection response.");

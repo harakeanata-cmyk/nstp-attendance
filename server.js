@@ -1046,10 +1046,12 @@ app.get("/api/attendance", requireAuth, (req, res) => {
     ? db.prepare(`
       SELECT requests.id, requests.requested_at, attendance.session_date, attendance.status,
              attendance.check_in, attendance.check_out, users.id AS user_id,
-             users.full_name, users.username, sections.name AS section_name
+             users.full_name, users.username, sections.name AS section_name,
+             requesters.full_name AS requested_by_name, requesters.username AS requested_by_username
       FROM attendance_void_requests AS requests
       JOIN attendance ON attendance.id = requests.attendance_id
       JOIN users ON users.id = attendance.user_id
+      JOIN users AS requesters ON requesters.id = requests.requested_by_user_id
       LEFT JOIN sections ON sections.id = users.section_id
       WHERE requests.status = 'pending' AND attendance.voided_at IS NULL
         AND ${voidRequestScope}

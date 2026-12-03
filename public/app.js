@@ -529,6 +529,25 @@ function attendanceVoidRequestPanel(requests) {
   return `<section class="panel"><div class="panel-head"><div><h2>Student void requests</h2><p>Approving a request marks the attendance void; rejecting leaves it unchanged.</p></div><span class="badge">${requests.length} pending</span></div>${content}</section>`;
 }
 
+function scannerVoidRequestPanel(attendance, date) {
+  const record = Array.isArray(attendance.students)
+    ? attendance.students.find((student) => student.user_id === state.user.id)
+    : null;
+  let content;
+  if (attendance.canRequestVoid !== true) {
+    content = `<div class="form-error">Void requests are unavailable on this server version. Restart the server to enable them.</div>`;
+  } else if (record?.void_request_status === "pending") {
+    content = `<span class="badge not-yet">Pending staff review</span><p>Your attendance remains active until staff reviews the request.</p>`;
+  } else if (record?.attendance === "voided") {
+    content = `<span class="badge voided">Voided by staff</span>`;
+  } else if (["present", "late"].includes(record?.attendanceMark)) {
+    content = `${record.void_request_status === "rejected" ? `<span class="badge absent">Request declined</span>` : ""}<button class="btn btn-secondary btn-small" id="scanner-request-void" data-student-id="${Number(record.user_id)}" data-session-date="${escapeHtml(date)}">Request void for my attendance</button><div id="scanner-void-request-message" class="form-success"></div><div id="scanner-void-request-error" class="form-error"></div>`;
+  } else {
+    content = `<div class="empty">There is no active attendance record for you to request a void for today.</div>`;
+  }
+  return `<section class="panel"><div class="panel-head"><div><h2>My attendance void request</h2><p>Only your own attendance can be requested; staff must approve before it is voided.</p></div></div>${content}</section>`;
+}
+
 function scannerAttendees(attendance, isStudentScanner) {
   return isStudentScanner
     ? sectionAttendanceRows(attendance)
@@ -873,6 +892,7 @@ async function renderScanner(main) {
         <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: QR and common 1D barcodes including Code 128, Code 39, EAN, and UPC."}</p>
       </section>
     </div>
+    ${isStudentScanner ? scannerVoidRequestPanel(attendance, scanDate) : ""}
     <section class="panel"><div class="panel-head"><div><h2>Attended students</h2><p id="scanner-session-date">Attendance recorded for ${escapeHtml(displayDate(scanDate))}.</p></div><span class="badge" id="scanner-attendee-count">${attendees.length} attended</span></div>
       <div id="scanner-attendee-error" class="form-error"></div><div id="scanner-attendee-list">${scannerAttendeeTable(attendees)}</div>
     </section>`;
@@ -941,6 +961,23 @@ async function renderScanner(main) {
     else {
       result.className = "scan-result bad";
       result.textContent = "Enter the student's institutional email or existing username.";
+    }
+  });
+  document.getElementById("scanner-request-void")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (!window.confirm("Submit a void request for your attendance? It will remain active until staff reviews it.")) return;
+    button.disabled = true;
+    try {
+      await request(`/api/attendance/${button.dataset.studentId}/void-request`, {
+        method: "POST",
+        body: { date: button.dataset.sessionDate }
+      });
+      button.outerHTML = `<span class="badge not-yet">Pending staff review</span>`;
+      document.getElementById("scanner-void-request-message").textContent =
+        "Request submitted. Your attendance remains active until staff reviews it.";
+    } catch (error) {
+      document.getElementById("scanner-void-request-error").textContent = errorText(error);
+      button.disabled = false;
     }
   });
   start.addEventListener("click", async () => {

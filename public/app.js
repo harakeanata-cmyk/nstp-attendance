@@ -342,7 +342,7 @@ function portalNavigation() {
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
-    ["submissions", "Submissions"]
+    ["submissions", "Assignments"]
   ];
 }
 
@@ -655,8 +655,8 @@ async function renderOverview(main) {
       <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div><button class="btn btn-secondary btn-small" id="open-attendance">View attendance</button></div>
       ${attendanceTable(students, state.user.role === "student")}
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>Submissions</h2><p>${assignments.length ? "Review the latest assignment or continue a submission." : "Assignments and excuse letters are available in this module."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open submissions</button></div>
-      ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments posted by your admin will appear here.</div>`}
+    <section class="panel"><div class="panel-head"><div><h2>Assignments</h2><p>${assignments.length ? "Review the latest assignment or continue your response." : "Assignments and excuse letters are available in this module."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open assignments</button></div>
+      ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments and activities posted for your section will appear here.</div>`}
     </section>`;
   document.getElementById("open-attendance").addEventListener("click", () => switchView("attendance"));
   document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
@@ -1449,8 +1449,8 @@ async function renderSubmissions(main) {
     ["assignments", "Assignments"],
     ["excuses", "Excuse letters"]
   ];
-  main.innerHTML = `${heading("Submissions", "Submit and manage assignments, reflections, and excuse letters.", "Learning module")}
-    <div class="submission-tabs" role="group" aria-label="Submission types">${tabLabels.map(([tab, label]) => `<button class="btn ${tab === state.activeSubmissionTab ? "btn-primary" : "btn-secondary"} btn-small" type="button" data-submission-tab="${tab}" aria-pressed="${tab === state.activeSubmissionTab}">${label}</button>`).join("")}</div>
+  main.innerHTML = `${heading("Assignments", "Manage assignments, reflections, and excuse letters.", "Learning module")}
+    <div class="submission-tabs" role="group" aria-label="Assignment and excuse-letter views">${tabLabels.map(([tab, label]) => `<button class="btn ${tab === state.activeSubmissionTab ? "btn-primary" : "btn-secondary"} btn-small" type="button" data-submission-tab="${tab}" aria-pressed="${tab === state.activeSubmissionTab}">${label}</button>`).join("")}</div>
     <div id="submission-module-content"></div>`;
   const content = document.getElementById("submission-module-content");
   const renderTab = async (tab) => {
@@ -1494,7 +1494,10 @@ async function renderAssignments(main) {
   const emptyAssignments = facilitator
     ? "No activities or assignments are available for your section yet."
     : "No assignments have been posted yet.";
-  main.innerHTML = `<div class="submission-section-heading"><h2>${facilitator ? "Activities & assignments" : "Assignments & reflections"}</h2><p>${admin ? "Post prompts, track submissions, and review student responses." : facilitator ? "Post activities for students in your section and review their submissions." : "Read each prompt and submit your written assignment or reflection."}</p></div>
+  const assignmentHeading = staff
+    ? `<div class="submission-section-heading"><h2>${facilitator ? "Activities & assignments" : "Assignments & reflections"}</h2><p>${admin ? "Post prompts, track submissions, and review student responses." : "Post activities for students in your section and review their submissions."}</p></div>`
+    : "";
+  main.innerHTML = `${assignmentHeading}
     ${sectionForm}
     <section class="assignment-list">${assignments.length ? assignments.map((item) => renderAssignmentCard(item, staff, facilitator)).join("") : `<div class="panel empty">${emptyAssignments}</div>`}</section>`;
   if (staff) {

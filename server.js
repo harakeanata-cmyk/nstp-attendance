@@ -1059,9 +1059,16 @@ app.get("/api/attendance", requireAuth, (req, res) => {
   const sectionAttendance = req.user.role === "student" && hasScannerPermission(req.user.id, req.user.sectionId)
     ? db.prepare(`
       SELECT users.id AS user_id, users.full_name, users.username, users.program, sections.name AS section_name,
-             attendance.check_in, attendance.check_out, attendance.status, attendance.semester
+             attendance.check_in, attendance.check_out, attendance.status, attendance.semester,
+             latest_void_request.status AS void_request_status
       FROM attendance JOIN users ON users.id = attendance.user_id
       LEFT JOIN sections ON sections.id = users.section_id
+      LEFT JOIN attendance_void_requests AS latest_void_request
+        ON latest_void_request.id = (
+          SELECT id FROM attendance_void_requests
+          WHERE attendance_id = attendance.id
+          ORDER BY id DESC LIMIT 1
+        )
       WHERE attendance.session_date = ? AND attendance.voided_at IS NULL
         AND attendance.status IN ('present', 'late')
         AND users.role = 'student' AND users.section_id = ?
@@ -1278,8 +1285,15 @@ app.post("/api/attendance/:studentId/void-request", requireAuth, (req, res) => {
   if (req.user.role !== "student") {
     return res.status(403).json({ error: "Only students can request an attendance void." });
   }
-  if (Number(req.params.studentId) !== req.user.id) {
-    return res.status(403).json({ error: "You can request a void only for your own attendance." });
+  const studentId = Number(req.params.studentId);
+  const requestingForClassmate = studentId !== req.user.id;
+  if (requestingForClassmate && !hasScannerPermission(req.user.id, req.user.sectionId)) {
+    return res.status(403).json({ error: "Only an authorized student scanner can request a void for a classmate." });
+  }
+  const student = db.prepare("SELECT id, section_id FROM users WHERE id = ? AND role = 'student'").get(studentId);
+  if (!student) return res.status(404).json({ error: "Student not found." });
+  if (requestingForClassmate && student.section_id !== req.user.sectionId) {
+    return res.status(403).json({ error: "You can request a void only for students in your assigned section." });
   }
   const date = req.body?.date;
   if (!isValidDateString(date)) {
@@ -1290,7 +1304,7 @@ app.post("/api/attendance/:studentId/void-request", requireAuth, (req, res) => {
   }
   const attendance = db.prepare(`
     SELECT id, voided_at FROM attendance WHERE user_id = ? AND session_date = ?
-  `).get(req.user.id, date);
+  `).get(student.id, date);
   if (!attendance || attendance.voided_at) {
     return res.status(409).json({ error: "There is no active attendance record to request a void for." });
   }
@@ -1402,7 +1416,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
         WHERE id = ?
       `).run(semester, time, status, existing.id);
     }
-    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "IN", time, status, date });
+    return res.json({ ok: true, studentId: student.id, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "IN", time, status, date });
   }
   const hasActiveCheckIn = Boolean(existing?.check_in && !existing.voided_at);
   if (hasActiveCheckIn && existing.semester !== semester) {
@@ -1431,10 +1445,10 @@ app.post("/api/attendance/scan", requireAttendanceScanner, (req, res) => {
         VALUES (?, ?, ?, ?, 'late')
       `).run(student.id, date, semester, time);
     }
-    return res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: "late", date });
+    return res.json({ ok: true, studentId: student.id, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: "late", date });
   }
   db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
-  res.json({ ok: true, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: existing.status, date });
+  res.json({ ok: true, studentId: student.id, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: existing.status, date });
 });
 
 function findStudentByAttendanceCode(scanValue) {

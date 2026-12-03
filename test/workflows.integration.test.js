@@ -667,10 +667,15 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "POST", body: { date: sessionDate }
   });
   assert.equal(outOfSectionVoid.status, 403);
+  const outOfSectionVoidRequest = await studentClient.request(`/api/attendance/${studentB.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(outOfSectionVoidRequest.status, 403);
   const checkIn = await facilitatorClient.request("/api/attendance/scan", {
     method: "POST", body: { qrToken: studentAQrToken, action: "in", semester: 2 }
   });
   assert.equal(checkIn.status, 200, checkIn.data.error);
+  assert.equal(checkIn.data.studentId, studentA.id);
   assert.equal(checkIn.data.semester, 2);
   const voidRequest = await studentClient.request(`/api/attendance/${studentA.id}/void-request`, {
     method: "POST", body: { date: sessionDate }
@@ -739,6 +744,21 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "POST", body: { date: sessionDate }
   });
   assert.equal(facilitatorResvoid.status, 200, facilitatorResvoid.data.error);
+  const classmate = studentCodes.data.find((user) => user.username === "cameron.sample@nstp.edu");
+  assert.ok(classmate);
+  const classmateScan = await studentClient.request("/api/attendance/scan", {
+    method: "POST", body: { qrToken: classmate.qrToken, action: "in", semester: 2 }
+  });
+  assert.equal(classmateScan.status, 200, classmateScan.data.error);
+  assert.equal(classmateScan.data.studentId, classmate.id);
+  const classmateVoidRequest = await studentClient.request(`/api/attendance/${classmate.id}/void-request`, {
+    method: "POST", body: { date: sessionDate }
+  });
+  assert.equal(classmateVoidRequest.status, 201, classmateVoidRequest.data.error);
+  const classmateAttendance = await studentClient.request(`/api/attendance?date=${sessionDate}`);
+  const classmateSectionRow = classmateAttendance.data.sectionAttendance.find((student) => student.user_id === classmate.id);
+  assert.equal(classmateSectionRow.void_request_status, "pending");
+  assert.equal(classmateSectionRow.attendance, "present");
 
   const firstSubmission = new FormData();
   firstSubmission.append("content", "My first reflection response.");

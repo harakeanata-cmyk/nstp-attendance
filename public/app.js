@@ -533,16 +533,10 @@ function scannerAttendees(attendance, isStudentScanner) {
   if (!isStudentScanner) {
     return attendance.students.filter((student) => ["present", "late"].includes(student.attendanceMark));
   }
-  const ownAttendance = Array.isArray(attendance.students)
-    ? attendance.students.find((student) => student.user_id === state.user.id)
-    : null;
-  return sectionAttendanceRows(attendance).map((student) => student.user_id === state.user.id
-    ? {
-      ...student,
-      can_request_void: attendance.canRequestVoid === true,
-      void_request_status: ownAttendance?.void_request_status
-    }
-    : student);
+  return sectionAttendanceRows(attendance).map((student) => ({
+    ...student,
+    can_request_void: attendance.canRequestVoid === true
+  }));
 }
 
 function sectionAttendanceRows(attendance) {
@@ -553,7 +547,7 @@ function sectionAttendanceRows(attendance) {
   return rows;
 }
 
-function scannerAttendeeTable(students, isStudentScanner = false, date = "") {
+function scannerAttendeeTable(students, isStudentScanner = false, date = "", requestTargetStudentId = null) {
   if (!students.length) return `<div class="empty">No students are marked present or late for this date.</div>`;
   return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Section</th><th>Semester</th><th>Status</th><th>IN</th><th>OUT</th>${isStudentScanner ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr><td><span class="person">${escapeHtml(student.full_name)}</span></td><td>${escapeHtml(student.username)}</td>
@@ -561,13 +555,12 @@ function scannerAttendeeTable(students, isStudentScanner = false, date = "") {
       <td>${semesterLabel(student.semester)}</td>
       <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(student.attendance)}</span></td>
       <td>${escapeHtml(displayTime(student.check_in))}</td><td>${escapeHtml(displayTime(student.check_out))}</td>
-      ${isStudentScanner ? `<td>${student.user_id === state.user.id
-        ? student.void_request_status === "pending"
+      ${isStudentScanner ? `<td>${student.void_request_status === "pending"
           ? `<span class="badge not-yet">Pending staff review</span>`
-          : student.can_request_void
-            ? `${student.void_request_status === "rejected" ? `<span class="badge absent">Request declined</span> ` : ""}<button class="btn btn-secondary btn-small" data-scanner-request-void="${Number(student.user_id)}" data-session-date="${escapeHtml(date)}">Request void</button>`
+          : student.user_id === requestTargetStudentId && student.can_request_void
+            ? `${student.void_request_status === "rejected" ? `<span class="badge absent">Request declined</span> ` : ""}<button class="btn btn-secondary btn-small" data-scanner-request-void="${Number(student.user_id)}" data-student-name="${escapeHtml(student.full_name)}" data-session-date="${escapeHtml(date)}">Request void</button>`
             : "—"
-        : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+        }</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function semesterAttendanceTable(students) {
@@ -897,6 +890,7 @@ async function renderScanner(main) {
   const start = document.getElementById("start-camera");
   const stop = document.getElementById("stop-camera");
   let busy = false;
+  let lastScannedStudentId = null;
   let lastScannedToken = "";
   let lastScannedAt = 0;
   let targetResetTimer;
@@ -904,7 +898,8 @@ async function renderScanner(main) {
     const updatedAttendance = await request(`/api/attendance?date=${encodeURIComponent(scanDate)}`);
     const updatedAttendees = scannerAttendees(updatedAttendance, isStudentScanner);
     document.getElementById("scanner-attendee-count").textContent = `${updatedAttendees.length} attended`;
-    document.getElementById("scanner-attendee-list").innerHTML = scannerAttendeeTable(updatedAttendees, isStudentScanner, scanDate);
+    document.getElementById("scanner-attendee-list").innerHTML =
+      scannerAttendeeTable(updatedAttendees, isStudentScanner, scanDate, lastScannedStudentId);
   }
   function handleDecodedCode(token) {
     const target = document.getElementById("scan-target");
@@ -936,6 +931,7 @@ async function renderScanner(main) {
         document.getElementById("scanner-session-date").textContent =
           `Attendance recorded for ${displayDate(scanDate)}.`;
       }
+      if (isStudentScanner) lastScannedStudentId = Number(data.studentId);
       result.className = "scan-result good";
       result.textContent = `${data.student} (${data.studentNumber}) · ${data.program} · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
       document.getElementById("manual-student-id").value = "";
@@ -963,7 +959,7 @@ async function renderScanner(main) {
   document.getElementById("scanner-attendee-list").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-scanner-request-void]");
     if (!button) return;
-    if (!window.confirm("Submit a void request for your attendance? It will remain active until staff reviews it.")) return;
+    if (!window.confirm(`Submit a void request for ${button.dataset.studentName}'s attendance? It will remain active until staff reviews it.`)) return;
     button.disabled = true;
     try {
       await request(`/api/attendance/${button.dataset.studentId}/void-request`, {
@@ -972,7 +968,7 @@ async function renderScanner(main) {
       });
       button.closest("td").innerHTML = `<span class="badge not-yet">Pending staff review</span>`;
       document.getElementById("scanner-attendee-message").textContent =
-        "Request submitted. Your attendance remains active until staff reviews it.";
+        `Request submitted for ${button.dataset.studentName}. The attendance remains active until staff reviews it.`;
     } catch (error) {
       document.getElementById("scanner-attendee-error").textContent = errorText(error);
       button.disabled = false;

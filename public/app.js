@@ -646,10 +646,11 @@ async function renderOverview(main) {
     { label: "Absent today", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : "Recorded for this date", tone: "neutral" },
     { label: role === "admin" ? "Assignments posted" : "Assignments", value: assignments.length, note: role === "admin" ? "Available to students" : "Open the module to review", tone: "neutral" }
   ];
-  main.innerHTML = `<section class="dashboard-hero" aria-labelledby="dashboard-title">
+  const dashboardHero = role === "facilitator" ? "" : `<section class="dashboard-hero" aria-labelledby="dashboard-title">
       <div class="dashboard-intro"><div class="eyebrow">${escapeHtml(dashboardCopy.eyebrow)}</div><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
       <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
-    </section>
+    </section>`;
+  main.innerHTML = `${dashboardHero}
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     <section class="panel">
       <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div><button class="btn btn-secondary btn-small" id="open-attendance">View attendance</button></div>

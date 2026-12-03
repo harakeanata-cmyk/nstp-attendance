@@ -294,7 +294,7 @@ function renderLogin() {
           <div class="field"><label for="login-username">Institutional email</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
           <div id="login-error" class="form-error"></div>
-          <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+          <button class="btn btn-primary btn-block" type="submit">Log In</button>
         </form>
         <div class="demo-login"><div><strong>Quick demo login</strong><span>Choose a role to explore the app. Demo sessions can change data in this installation.</span></div><div class="demo-buttons">${demoRoles.map(([role, label]) => `<button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button">Quick login as ${label}</button>`).join("")}</div><div id="demo-login-error" class="form-error"></div></div>
         <div id="history-return-error" class="form-error" role="alert"></div>

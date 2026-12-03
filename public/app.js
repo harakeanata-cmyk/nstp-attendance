@@ -469,8 +469,16 @@ function attendanceTable(students, own = false, allowVoid = false) {
 
 function scannerAttendees(attendance, isStudentScanner) {
   return isStudentScanner
-    ? attendance.voidableStudents
+    ? sectionAttendanceRows(attendance)
     : attendance.students.filter((student) => ["present", "late"].includes(student.attendanceMark));
+}
+
+function sectionAttendanceRows(attendance) {
+  const rows = attendance.sectionAttendance ?? attendance.voidableStudents;
+  if (!Array.isArray(rows)) {
+    throw new Error("The attendance response is missing section attendance. Refresh the page and try again.");
+  }
+  return rows;
 }
 
 function scannerAttendeeTable(students) {
@@ -520,6 +528,7 @@ async function renderAttendance(main) {
     request("/api/attendance/semester")
   ]);
   const own = state.user.role === "student";
+  const sectionAttendance = own && state.user.canScan ? sectionAttendanceRows(students) : [];
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
     ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
       <div class="code-grid">
@@ -531,7 +540,7 @@ async function renderAttendance(main) {
     <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>Void an active record for a student in your section on the selected date.</p></div></div>
       ${students.canVoidSection
-        ? students.voidableStudents.length ? attendanceTable(students.voidableStudents, false, true) : `<div class="empty">There are no active attendance records to void for this date.</div>`
+        ? sectionAttendance.length ? attendanceTable(sectionAttendance, false, true) : `<div class="empty">There are no active attendance records to void for this date.</div>`
         : `<div class="empty">Only current or past attendance dates can be voided.</div>`}
     </section>` : ""}
     <section class="panel" id="semester-report"><div class="panel-head"><div><h2 id="semester-report-title">${escapeHtml(semesterReportTitle(semester.semester, own))}</h2><p id="semester-report-details">${escapeHtml(semesterReportDetails(semester))}</p></div>

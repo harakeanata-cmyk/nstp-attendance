@@ -608,32 +608,17 @@ async function renderOverview(main) {
   const submitted = assignments.filter((assignment) => assignment.submission).length;
   const role = state.user.role;
   const firstName = state.user.fullName.trim().split(/\s+/)[0] || state.user.fullName;
-  const dashboardCopy = {
-    student: {
-      eyebrow: "Student dashboard",
-      title: `Welcome back, ${firstName}`,
-      description: "Keep track of your attendance, semester standing, and reflections."
-    },
-    facilitator: {
-      eyebrow: "Facilitator dashboard",
-      title: state.user.sectionName ? `${state.user.sectionName} at a glance` : "Section overview",
-      description: "Review your section's attendance and keep student work moving."
-    },
-    admin: {
-      eyebrow: "Administrator dashboard",
-      title: `Good day, ${firstName}`,
-      description: "Monitor attendance, organize your NSTP sections, and manage class activity."
-    }
-  }[role];
-  const shortcutsByRole = {
-    student: ["attendance", ...(state.user.canScan ? ["scanner"] : []), "submissions"],
-    facilitator: ["roster", "permissions", ...(state.user.sectionId ? ["scanner"] : [])],
-    admin: ["roster", "sections", "schedule"]
-  };
+  const dashboardCopy = role === "student" ? {
+    eyebrow: "Student dashboard",
+    title: `Welcome back, ${firstName}`,
+    description: "Keep track of your attendance, semester standing, and reflections."
+  } : null;
   const nav = portalNavigation();
-  const shortcuts = shortcutsByRole[role]
-    .map((view) => nav.find(([key]) => key === view))
-    .filter(Boolean);
+  const shortcuts = role === "student"
+    ? ["attendance", ...(state.user.canScan ? ["scanner"] : []), "submissions"]
+      .map((view) => nav.find(([key]) => key === view))
+      .filter(Boolean)
+    : [];
   const stats = role === "student" ? [
     { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "primary" },
     { label: "Late marks", value: student?.lates || 0, note: "3 late marks count as 1 absence", tone: "warning" },
@@ -645,10 +630,10 @@ async function renderOverview(main) {
     { label: "Absent today", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : "Recorded for this date", tone: "neutral" },
     { label: role === "admin" ? "Assignments posted" : "Assignments", value: assignments.length, note: role === "admin" ? "Available to students" : "Open the module to review", tone: "neutral" }
   ];
-  const dashboardHero = role === "facilitator" ? "" : `<section class="dashboard-hero" aria-labelledby="dashboard-title">
+  const dashboardHero = dashboardCopy ? `<section class="dashboard-hero" aria-labelledby="dashboard-title">
       <div class="dashboard-intro"><div class="eyebrow">${escapeHtml(dashboardCopy.eyebrow)}</div><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
       <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
-    </section>`;
+    </section>` : "";
   main.innerHTML = `${dashboardHero}
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     <section class="panel">

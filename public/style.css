@@ -41,7 +41,7 @@ button { cursor: pointer; }
 .demo-login strong { color: var(--green-dark); font-size: 12px; }
 .demo-login span { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .demo-buttons { display: grid; gap: 8px; }
-.demo-buttons button:disabled { cursor: wait; opacity: .7; }
+.demo-buttons button:disabled { cursor: not-allowed; opacity: .6; }
 .demo-banner { padding: 10px 24px; color: #74500b; background: #fff3d4; text-align: center; font-size: 11px; font-weight: 600; }
 .section-assignment-banner { padding: 10px 24px; color: var(--green-dark); background: var(--green-light); text-align: center; font-size: 12px; font-weight: 600; line-height: 1.5; }
 .topbar { position: sticky; z-index: 4; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 72px; padding: 0 max(calc((100vw - 1200px) / 2), 28px); border-bottom: 1px solid var(--line); background: #ffffffed; backdrop-filter: blur(12px); }

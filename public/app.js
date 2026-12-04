@@ -1045,7 +1045,7 @@ async function renderScanner(main) {
     isSectionScanner ? "Section attendance scanner" : "Code check-in",
     isSectionScanner
       ? `Scan QR codes or barcodes for students in ${state.user.sectionName || "your section"}.`
-      : "Scan a student's QR code or Code 128 barcode for IN or OUT on any day.",
+      : "Scan a student's QR code, app barcode, or school ID card barcode for IN or OUT on any day.",
     isStudentScanner ? "Facilitator-authorized scanner" : isFacilitatorScanner ? "Facilitator scanner" : "Admin scanner"
   )}
     <div class="scanner-grid">
@@ -1063,9 +1063,9 @@ async function renderScanner(main) {
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
-        <div class="field"><label for="manual-student-id">Student institutional email or existing username</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, student@school.edu"></div>
+        <div class="field"><label for="manual-student-id">Student email, username, or school ID number</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, student@school.edu or 2023660"></div>
         <button class="btn btn-secondary btn-block" id="manual-scan">Record attendance</button>
-        <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: QR and common 1D barcodes including Code 128, Code 39, EAN, and UPC."}</p>
+        <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: app QR codes and barcodes, and school ID card barcodes (Code 128, Code 39, EAN, UPC, ITF). Hold ID cards flat so the whole barcode fits inside the frame."}</p>
       </section>
     </div>
     <section class="panel"><div class="panel-head"><div><h2>Attended students</h2><p id="scanner-session-date">Attendance recorded for ${escapeHtml(displayDate(scanDate))}.</p></div><span class="badge" id="scanner-attendee-count">${attendees.length} attended</span></div>
@@ -1138,7 +1138,7 @@ async function renderScanner(main) {
     if (studentIdNumber) submitScan(studentIdNumber, true);
     else {
       result.className = "scan-result bad";
-      result.textContent = "Enter the student's institutional email or existing username.";
+      result.textContent = "Enter the student's institutional email, username, or school ID number.";
     }
   });
   document.getElementById("scanner-attendee-list").addEventListener("click", async (event) => {
@@ -1163,6 +1163,7 @@ async function renderScanner(main) {
     if (state.scanner?.isScanning) return;
     if (!state.scanner) {
       state.scanner = new Html5Qrcode("qr-reader", {
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
         formatsToSupport: [
           Html5QrcodeSupportedFormats.QR_CODE,
           Html5QrcodeSupportedFormats.CODE_128,
@@ -1188,10 +1189,14 @@ async function renderScanner(main) {
         camera.id,
         {
           fps: 10,
+          // Wider than tall: school ID barcodes are long and thin; QR codes still fit the height.
           qrbox: (width, height) => {
-            const size = Math.max(1, Math.floor(Math.min(width, height) * 0.72));
-            document.getElementById("scan-target").style.setProperty("--qr-target-size", `${size}px`);
-            return { width: size, height: size };
+            const boxHeight = Math.max(50, Math.floor(Math.min(width, height) * 0.66));
+            const boxWidth = Math.max(boxHeight, Math.floor(width * 0.88));
+            const target = document.getElementById("scan-target");
+            target.style.setProperty("--qr-target-size", `${boxWidth}px`);
+            target.style.setProperty("--qr-target-height", `${boxHeight}px`);
+            return { width: boxWidth, height: boxHeight };
           }
         },
         handleDecodedCode
@@ -1301,7 +1306,10 @@ async function renderRoster(main) {
           <label class="field">Role<select name="role" id="account-role"><option value="student">Student</option><option value="facilitator">Facilitator</option><option value="admin">Admin</option></select></label>
           <label class="field" id="account-program-field">Program<select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
         </div>
+        <div class="field-row">
         <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
+          <label class="field" id="account-student-number-field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
+        </div>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`
       : `<form id="user-form">
@@ -1317,7 +1325,10 @@ async function renderRoster(main) {
           <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
         </div>
-        <div class="field" style="max-width:260px"><label for="account-program">Program</label><select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></div>
+        <div class="field-row">
+          <div class="field"><label for="account-program">Program</label><select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></div>
+          <label class="field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
+        </div>
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
@@ -1326,6 +1337,7 @@ async function renderRoster(main) {
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
     <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>` : "—"}</td>
+    ${canViewCodes ? `<td>${user.role === "student" ? `<span class="school-id">${escapeHtml(user.student_number || "Not set")}</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}" data-current-number="${escapeHtml(user.student_number || "")}">${user.student_number ? "Edit" : "Add"}</button>` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-student-report="${user.id}">View report</button>` : "—"}</td>
@@ -1352,7 +1364,7 @@ async function renderRoster(main) {
           : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Program</th><th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
+  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
     <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
       ${accountForm}
@@ -1374,6 +1386,7 @@ async function renderRoster(main) {
       sectionField.classList.toggle("hidden", role.value === "admin");
       sectionSelect.required = role.value !== "admin";
       programField.classList.toggle("hidden", role.value !== "student");
+      document.getElementById("account-student-number-field").classList.toggle("hidden", role.value !== "student");
       createUserButton.textContent = role.value === "student" ? "Create student" : "Create account";
     };
     role.addEventListener("change", () => {
@@ -1427,6 +1440,19 @@ async function renderRoster(main) {
     } catch (failure) { error.textContent = errorText(failure); }
   });
   bindStudentReportLinks(main);
+  document.querySelectorAll("[data-student-number]").forEach((button) => button.addEventListener("click", async () => {
+    const value = window.prompt(`School ID number for ${button.dataset.studentName}.
+This is the number under the barcode on the school ID card. Leave it empty to remove it.`, button.dataset.currentNumber);
+    if (value === null) return;
+    button.disabled = true;
+    try {
+      await request(`/api/users/${encodeURIComponent(button.dataset.studentNumber)}/student-number`, { method: "PATCH", body: { studentNumber: value } });
+      await renderRoster(main);
+    } catch (failure) {
+      window.alert(errorText(failure));
+      button.disabled = false;
+    }
+  }));
   document.querySelectorAll("[data-code-user]").forEach((button) => button.addEventListener("click", () => {
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;

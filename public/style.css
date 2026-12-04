@@ -176,7 +176,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .scanner-box { position: relative; min-height: 300px; overflow: hidden; border-radius: 11px; background: #f8faf8; }
 #qr-reader { position: relative; z-index: 1; width: 100%; min-height: 300px; }
 #qr-reader video { width: 100%; max-height: 360px; border-radius: 8px; object-fit: cover; }
-.scan-target { position: absolute; z-index: 2; top: 50%; left: 50%; width: var(--qr-target-size, min(72%, 240px)); aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #f3fff7; border-radius: 12px; box-shadow: 0 0 0 9999px #07120c35; pointer-events: none; transition: border-color .15s ease, box-shadow .15s ease; }
+.scan-target { position: absolute; z-index: 2; top: 50%; left: 50%; width: var(--qr-target-size, min(72%, 240px)); height: var(--qr-target-height, auto); aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #f3fff7; border-radius: 12px; box-shadow: 0 0 0 9999px #07120c35; pointer-events: none; transition: border-color .15s ease, box-shadow .15s ease; }
+.scan-target[style*="--qr-target-height"] { aspect-ratio: auto; }
+.school-id { font-variant-numeric: tabular-nums; margin-right: 6px; }
 .scan-target.scan-target-read { border-color: #31df72; box-shadow: 0 0 0 3px #31df7270, 0 0 22px #31df72; }
 .scan-result { margin-top: 12px; padding: 11px 12px; border-radius: 8px; color: var(--muted); background: #f2f5f2; font-size: 11px; line-height: 1.5; }
 .scan-result.good { color: var(--green-dark); background: var(--green-light); }

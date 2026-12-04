@@ -795,7 +795,7 @@ async function renderOverview(main) {
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
-        <div class="analytics-actions"><label class="search-field" for="analytics-semester">Semester<select id="analytics-semester" data-analytics-semester><option value="1">1st semester</option><option value="2">2nd semester</option></select></label>
+        <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
         <button class="btn btn-primary btn-small" type="button" data-export-report>Export overall report</button></div></div>
       <div data-analytics-body></div>
     </section>`}
@@ -905,77 +905,6 @@ function chartColor(name) {
   return getComputedStyle(document.querySelector(".analytics-panel") || document.documentElement).getPropertyValue(name).trim();
 }
 
-// Stacked columns: present, late, and absent students for each Saturday.
-function drawSessionChart(container, sessions) {
-  container.replaceChildren();
-  if (!sessions.length) {
-    container.innerHTML = `<div class="empty">No Saturday sessions in this semester yet.</div>`;
-    return;
-  }
-  const width = Math.max(300, container.clientWidth);
-  const height = 240;
-  const margin = { top: 14, right: 10, bottom: 30, left: 36 };
-  const plotWidth = width - margin.left - margin.right;
-  const plotHeight = height - margin.top - margin.bottom;
-  const scale = niceScale(Math.max(1, ...sessions.map((session) => session.enrolled)));
-  const maxValue = scale.max;
-  const band = plotWidth / sessions.length;
-  const barWidth = Math.max(4, Math.min(24, band * 0.62));
-  const y = (value) => margin.top + plotHeight - (value / maxValue) * plotHeight;
-  const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Attendance by Saturday: present, late, and absent students" });
-  for (let value = 0; value <= maxValue; value += scale.step) {
-    svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(value), y2: y(value), class: "chart-grid" }));
-    const label = svgElement("text", { x: margin.left - 8, y: y(value) + 3, class: "chart-axis", "text-anchor": "end" });
-    label.textContent = Math.round(value).toLocaleString("en-US");
-    svg.appendChild(label);
-  }
-  const labelEvery = Math.max(1, Math.ceil(sessions.length / Math.max(1, Math.floor(plotWidth / 52))));
-  const colors = { present: chartColor("--viz-present"), late: chartColor("--viz-late"), absent: chartColor("--viz-absent") };
-  const tooltip = chartTooltip(container);
-  sessions.forEach((session, index) => {
-    const center = margin.left + band * index + band / 2;
-    const group = svgElement("g", { class: "chart-column", tabindex: "0" });
-    const attended = session.present + session.late;
-    const rate = session.enrolled && !session.inProgress ? (attended / session.enrolled) * 100 : null;
-    group.setAttribute("aria-label", `${displayDate(session.date)}: ${session.present} present, ${session.late} late, ${session.inProgress ? "session in progress" : `${session.absent} absent`}`);
-    group.appendChild(svgElement("rect", { x: center - band / 2, y: margin.top, width: band, height: plotHeight, class: "chart-hit" }));
-    // Bottom-up segments with a 2px surface gap; only the top segment gets the 4px rounded end.
-    const segments = [["present", session.present], ["late", session.late], ["absent", session.absent || 0]].filter(([, value]) => value > 0);
-    let base = 0;
-    segments.forEach(([key, value], segmentIndex) => {
-      const top = y(base + value);
-      const bottom = y(base) - (segmentIndex ? 2 : 0);
-      const h = Math.max(1, bottom - top);
-      const x = center - barWidth / 2;
-      if (segmentIndex === segments.length - 1) {
-        const r = Math.min(4, h, barWidth / 2);
-        group.appendChild(svgElement("path", { d: `M${x},${top + h} V${top + r} Q${x},${top} ${x + r},${top} H${x + barWidth - r} Q${x + barWidth},${top} ${x + barWidth},${top + r} V${top + h} Z`, fill: colors[key] }));
-      } else {
-        group.appendChild(svgElement("rect", { x, y: top, width: barWidth, height: h, fill: colors[key] }));
-      }
-      base += value;
-    });
-    if (index % labelEvery === 0 || index === sessions.length - 1) {
-      const label = svgElement("text", { x: center, y: height - 10, class: "chart-axis", "text-anchor": "middle" });
-      label.textContent = shortDate(session.date);
-      svg.appendChild(label);
-    }
-    const show = (event) => tooltip.show(group, `${displayDate(session.date)}${session.inProgress ? " · in progress" : ""}`, [
-      { color: colors.present, value: session.present, label: "present" },
-      { color: colors.late, value: session.late, label: "late" },
-      { color: colors.absent, value: session.inProgress ? "—" : session.absent, label: session.inProgress ? "absent (not final yet)" : "absent" },
-      { value: rate === null ? "—" : percentText(Math.round(rate * 10) / 10), label: `attendance of ${session.enrolled} enrolled` }
-    ], event);
-    group.addEventListener("pointermove", show);
-    group.addEventListener("focus", () => show());
-    group.addEventListener("pointerleave", () => tooltip.hide());
-    group.addEventListener("blur", () => tooltip.hide());
-    svg.appendChild(group);
-  });
-  svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(0), y2: y(0), class: "chart-baseline" }));
-  container.prepend(svg);
-}
-
 // Horizontal bars: attendance rate for each section, value at the tip.
 function drawSectionChart(container, sections) {
   container.replaceChildren();
@@ -1029,39 +958,276 @@ function drawSectionChart(container, sections) {
   container.prepend(svg);
 }
 
-function analyticsTiles(data) {
-  const { totals, programs } = data;
-  const program = (name) => programs.find((item) => item.name === name);
-  const tiles = [
-    { label: "Attendance rate", value: percentText(totals.rate), note: `${totals.sessions} Saturday${totals.sessions === 1 ? "" : "s"} held so far` },
-    { label: "CWTS", value: totals.cwts, note: `${percentText(program("CWTS")?.rate)} attendance` },
-    { label: "LTS", value: totals.lts, note: `${percentText(program("LTS")?.rate)} attendance` },
-    { label: "Good standing", value: totals.good, note: "No absences", status: "good" },
-    { label: "At risk", value: totals.atRisk, note: "1–2 absences (3 lates = 1)", status: "warning" },
-    { label: "Dropped", value: totals.dropped, note: "3 or more absences", status: "critical" },
-    { label: "Submissions", value: percentText(totals.submissionRate), note: `${totals.assignments} assignment${totals.assignments === 1 ? "" : "s"}` }
-  ];
-  const icon = { good: "✓", warning: "!", critical: "✕" };
-  return `<div class="analytics-tiles">${tiles.map((tile) => `<div class="analytics-tile">
-      <div class="analytics-tile-label">${tile.status ? `<span class="status-dot status-${tile.status}" aria-hidden="true">${icon[tile.status]}</span>` : ""}${escapeHtml(tile.label)}</div>
-      <div class="analytics-tile-value">${escapeHtml(tile.value)}</div><div class="analytics-tile-note">${escapeHtml(tile.note)}</div></div>`).join("")}</div>`;
+// Smooth line through the points that never overshoots them (monotone cubic).
+function monotonePath(points) {
+  const n = points.length;
+  if (n === 1) return `M${points[0].x},${points[0].y}`;
+  const d = [];
+  for (let i = 0; i < n - 1; i++) d.push((points[i + 1].y - points[i].y) / (points[i + 1].x - points[i].x));
+  const m = points.map((_, i) => (i === 0 ? d[0] : i === n - 1 ? d[n - 2] : d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2));
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i] / d[i];
+    const b = m[i + 1] / d[i];
+    const s = a * a + b * b;
+    if (s > 9) { const t = 3 / Math.sqrt(s); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
+  }
+  let path = `M${points[0].x},${points[0].y}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = (points[i + 1].x - points[i].x) / 3;
+    path += ` C${points[i].x + h},${points[i].y + m[i] * h} ${points[i + 1].x - h},${points[i + 1].y - m[i + 1] * h} ${points[i + 1].x},${points[i + 1].y}`;
+  }
+  return path;
 }
 
-function followUpTable(students) {
-  const rows = students.filter((student) => student.standing !== "good")
-    .sort((a, b) => b.absences - a.absences || sheetStudentName(a).localeCompare(sheetStudentName(b))).slice(0, 10);
-  if (!rows.length) return `<div class="empty">No students have absences this semester.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Program</th><th>Absences</th><th>Late</th><th>Rate</th><th>Standing</th></tr></thead><tbody>${rows.map((student) => `<tr>
-      <td><button type="button" class="student-profile-link" data-student-report="${Number(student.id)}">${escapeHtml(sheetStudentName(student))}</button></td>
-      <td>${escapeHtml(student.section_name || "—")}</td><td>${escapeHtml(student.program)}</td><td>${student.absences}</td><td>${student.late}</td><td>${percentText(student.rate)}</td>
-      <td><span class="badge ${student.standing === "dropped" ? "absent" : "late"}">${student.standing === "dropped" ? "✕ Dropped" : "! At risk"}</span></td></tr>`).join("")}</tbody></table></div>`;
+const sessionSeries = [
+  { key: "present", label: "Present", color: "--viz-present" },
+  { key: "late", label: "Late", color: "--viz-late" },
+  { key: "absent", label: "Absent", color: "--viz-absent" }
+];
+
+// Lines: present, late, and absent students for each Saturday, with a hover band and tooltip.
+function drawSessionChart(container, sessions) {
+  container.replaceChildren();
+  if (!sessions.length) {
+    container.innerHTML = `<div class="empty">No Saturday sessions in this semester yet.</div>`;
+    return;
+  }
+  const width = Math.max(300, container.clientWidth);
+  const height = 260;
+  const margin = { top: 16, right: 16, bottom: 30, left: 36 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const scale = niceScale(Math.max(1, ...sessions.flatMap((session) => [session.present, session.late, session.absent || 0])));
+  const step = sessions.length > 1 ? plotWidth / (sessions.length - 1) : 0;
+  const xAt = (index) => (sessions.length > 1 ? margin.left + step * index : margin.left + plotWidth / 2);
+  const y = (value) => margin.top + plotHeight - (value / scale.max) * plotHeight;
+  const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Attendance by Saturday: present, late, and absent students" });
+  for (let value = 0; value <= scale.max; value += scale.step) {
+    svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(value), y2: y(value), class: value ? "chart-grid" : "chart-baseline" }));
+    const label = svgElement("text", { x: margin.left - 10, y: y(value) + 3, class: "chart-axis", "text-anchor": "end" });
+    label.textContent = value.toLocaleString("en-US");
+    svg.appendChild(label);
+  }
+  const labelEvery = Math.max(1, Math.ceil(sessions.length / Math.max(1, Math.floor(plotWidth / 60))));
+  sessions.forEach((session, index) => {
+    if (index % labelEvery) return;
+    const label = svgElement("text", { x: xAt(index), y: height - 8, class: "chart-axis", "text-anchor": "middle" });
+    label.textContent = shortDate(session.date);
+    svg.appendChild(label);
+  });
+
+  const band = svgElement("rect", { class: "chart-crosshair", y: margin.top - 6, width: 22, height: plotHeight + 6, rx: 11, visibility: "hidden" });
+  svg.appendChild(band);
+  const colors = Object.fromEntries(sessionSeries.map((series) => [series.key, chartColor(series.color)]));
+  const valueOf = (session, key) => (key === "absent" && session.inProgress ? null : session[key]);
+  for (const series of sessionSeries) {
+    // A missing value (absent while today's session is still open) breaks the line.
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) svg.appendChild(svgElement("path", { d: monotonePath(run), class: "chart-line", stroke: colors[series.key] }));
+      else if (run.length === 1) svg.appendChild(svgElement("circle", { cx: run[0].x, cy: run[0].y, r: 3, fill: colors[series.key] }));
+      run = [];
+    };
+    sessions.forEach((session, index) => {
+      const value = valueOf(session, series.key);
+      if (value === null || value === undefined) flush();
+      else run.push({ x: xAt(index), y: y(value) });
+    });
+    flush();
+  }
+  const markers = Object.fromEntries(sessionSeries.map((series) => {
+    const marker = svgElement("circle", { r: 4.5, class: "chart-marker", fill: colors[series.key], visibility: "hidden" });
+    svg.appendChild(marker);
+    return [series.key, marker];
+  }));
+
+  const overlay = svgElement("rect", {
+    x: margin.left - Math.max(step / 2, 12), y: margin.top, width: plotWidth + Math.max(step, 24), height: plotHeight,
+    class: "chart-overlay", tabindex: "0", role: "slider", "aria-label": "Saturday", "aria-valuemin": "1", "aria-valuemax": String(sessions.length)
+  });
+  svg.appendChild(overlay);
+  container.prepend(svg);
+  const tooltip = chartTooltip(container);
+  let active = -1;
+  const showAt = (index) => {
+    active = index;
+    const session = sessions[index];
+    const x = xAt(index);
+    band.setAttribute("x", x - 11);
+    band.setAttribute("visibility", "visible");
+    let top = margin.top + plotHeight;
+    for (const series of sessionSeries) {
+      const value = valueOf(session, series.key);
+      const marker = markers[series.key];
+      if (value === null || value === undefined) { marker.setAttribute("visibility", "hidden"); continue; }
+      marker.setAttribute("cx", x);
+      marker.setAttribute("cy", y(value));
+      marker.setAttribute("visibility", "visible");
+      top = Math.min(top, y(value));
+    }
+    const attended = session.present + session.late;
+    const rate = session.enrolled && !session.inProgress ? Math.round((attended / session.enrolled) * 1000) / 10 : null;
+    overlay.setAttribute("aria-valuenow", String(index + 1));
+    overlay.setAttribute("aria-valuetext", `${displayDate(session.date)}: ${session.present} present, ${session.late} late, ${session.inProgress ? "session in progress" : `${session.absent} absent`}`);
+    const box = svg.getBoundingClientRect();
+    const ratio = box.width / width || 1;
+    tooltip.show(band, `${displayDate(session.date)}${session.inProgress ? " · in progress" : ""}`, [
+      { color: colors.present, value: session.present, label: "present" },
+      { color: colors.late, value: session.late, label: "late" },
+      { color: colors.absent, value: session.inProgress ? "—" : session.absent, label: session.inProgress ? "absent (not final yet)" : "absent" },
+      { value: percentText(rate), label: `attendance of ${session.enrolled} enrolled` }
+    ], { clientX: box.left + x * ratio, clientY: box.top + top * ratio });
+  };
+  const hide = () => {
+    band.setAttribute("visibility", "hidden");
+    Object.values(markers).forEach((marker) => marker.setAttribute("visibility", "hidden"));
+    tooltip.hide();
+  };
+  overlay.addEventListener("pointermove", (event) => {
+    const box = svg.getBoundingClientRect();
+    const localX = (event.clientX - box.left) * (width / box.width);
+    const index = step ? Math.round((localX - margin.left) / step) : 0;
+    const clamped = Math.min(sessions.length - 1, Math.max(0, index));
+    if (clamped !== active || band.getAttribute("visibility") === "hidden") showAt(clamped);
+  });
+  overlay.addEventListener("pointerleave", () => { if (document.activeElement !== overlay) hide(); });
+  overlay.addEventListener("focus", () => showAt(active >= 0 ? active : sessions.length - 1));
+  overlay.addEventListener("blur", hide);
+  overlay.addEventListener("keydown", (event) => {
+    const moves = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
+    let next = null;
+    if (event.key in moves) next = Math.min(sessions.length - 1, Math.max(0, (active >= 0 ? active : 0) + moves[event.key]));
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = sessions.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    showAt(next);
+  });
+}
+
+const standingParts = [
+  { key: "good", label: "Good standing", total: "good", color: "--viz-present" },
+  { key: "at risk", label: "At risk", total: "atRisk", color: "--viz-late" },
+  { key: "dropped", label: "Dropped", total: "dropped", color: "--viz-absent" }
+];
+
+function donutArc(center, outer, inner, start, end) {
+  const point = (radius, angle) => `${center + radius * Math.cos(angle)},${center + radius * Math.sin(angle)}`;
+  const large = end - start > Math.PI ? 1 : 0;
+  return `M${point(outer, start)} A${outer},${outer} 0 ${large} 1 ${point(outer, end)} L${point(inner, end)} A${inner},${inner} 0 ${large} 0 ${point(inner, start)} Z`;
+}
+
+// Donut: how many students are in good standing, at risk, or dropped; the total sits in the middle.
+function drawStandingDonut(container, totals) {
+  container.replaceChildren();
+  const size = Math.max(160, Math.min(210, container.clientWidth));
+  const center = size / 2;
+  const outer = center - 2;
+  const inner = outer * 0.62;
+  const total = standingParts.reduce((sum, part) => sum + totals[part.total], 0);
+  const svg = svgElement("svg", {
+    width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img",
+    "aria-label": `Standing: ${standingParts.map((part) => `${totals[part.total]} ${part.label.toLowerCase()}`).join(", ")}`
+  });
+  const tooltip = chartTooltip(container);
+  const parts = standingParts.filter((part) => totals[part.total] > 0);
+  if (!parts.length) {
+    svg.appendChild(svgElement("circle", { cx: center, cy: center, r: (outer + inner) / 2, "stroke-width": outer - inner, class: "chart-ring-empty" }));
+  }
+  let angle = -Math.PI / 2;
+  for (const part of parts) {
+    const value = totals[part.total];
+    const sweep = (value / total) * Math.PI * 2;
+    const color = chartColor(part.color);
+    const slice = parts.length === 1
+      ? svgElement("circle", { cx: center, cy: center, r: (outer + inner) / 2, fill: "none", class: "chart-slice", style: `stroke:${color};stroke-width:${outer - inner}px` })
+      : svgElement("path", { d: donutArc(center, outer, inner, angle, angle + sweep), fill: color, class: "chart-slice" });
+    slice.setAttribute("tabindex", "0");
+    slice.setAttribute("aria-label", `${part.label}: ${value} of ${total}`);
+    const show = (event) => tooltip.show(slice, part.label, [
+      { color, value, label: `student${value === 1 ? "" : "s"}` },
+      { value: percentText(Math.round((value / total) * 1000) / 10), label: "of all students" }
+    ], event);
+    slice.addEventListener("pointermove", show);
+    slice.addEventListener("focus", () => show());
+    slice.addEventListener("pointerleave", () => tooltip.hide());
+    slice.addEventListener("blur", () => tooltip.hide());
+    svg.appendChild(slice);
+    angle += sweep;
+  }
+  const number = svgElement("text", { x: center, y: center + 4, class: "chart-donut-total", "text-anchor": "middle" });
+  number.textContent = total.toLocaleString("en-US");
+  const caption = svgElement("text", { x: center, y: center + 22, class: "chart-donut-caption", "text-anchor": "middle" });
+  caption.textContent = total === 1 ? "student" : "students";
+  svg.append(number, caption);
+  container.prepend(svg);
+}
+
+const analyticsIcons = {
+  users: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
+  check: `<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4 12 14.01l-3-3"/>`,
+  alert: `<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>`,
+  file: `<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/>`,
+  up: `<path d="M7 17 17 7"/><path d="M7 7h10v10"/>`,
+  down: `<path d="m7 7 10 10"/><path d="M17 7v10H7"/>`
+};
+
+function analyticsIcon(name) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${analyticsIcons[name]}</svg>`;
+}
+
+// Summary strip: four figures, each with an icon and a line of context underneath.
+function analyticsTiles(data) {
+  const { totals, sessions } = data;
+  const held = sessions.filter((session) => !session.inProgress && session.enrolled);
+  const rateOf = (session) => ((session.present + session.late) / session.enrolled) * 100;
+  const last = held.at(-1);
+  const previous = held.at(-2);
+  const change = last && previous ? Math.round((rateOf(last) - rateOf(previous)) * 10) / 10 : null;
+  const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  const rateFoot = change === null
+    ? `${plural(totals.sessions, "Saturday")} held so far`
+    : change === 0
+      ? `No change from ${shortDate(previous.date)} to ${shortDate(last.date)}`
+      : `<span class="kpi-trend trend-${change > 0 ? "up" : "down"}">${analyticsIcon(change > 0 ? "up" : "down")}<span class="sr-only">${change > 0 ? "Up" : "Down"}</span></span><strong>${change > 0 ? "+" : ""}${change} pts</strong> from ${shortDate(previous.date)} to ${shortDate(last.date)}`;
+  const tiles = [
+    { label: "Total students", value: totals.students.toLocaleString("en-US"), icon: "users", tone: "blue", foot: `<strong>${totals.cwts}</strong> CWTS · <strong>${totals.lts}</strong> LTS` },
+    { label: "Attendance rate", value: percentText(totals.rate), icon: "check", tone: "green", foot: rateFoot },
+    { label: "Need follow-up", value: (totals.atRisk + totals.dropped).toLocaleString("en-US"), icon: "alert", tone: "amber", foot: `<strong>${totals.atRisk}</strong> at risk · <strong>${totals.dropped}</strong> dropped` },
+    { label: "Submission rate", value: percentText(totals.submissionRate), icon: "file", tone: "plum", foot: `${plural(totals.assignments, "assignment")} posted` }
+  ];
+  return `<div class="kpi-strip">${tiles.map((tile) => `<div class="kpi kpi-${tile.tone}">
+      <div class="kpi-value">${escapeHtml(tile.value)}</div><div class="kpi-label">${escapeHtml(tile.label)}</div>
+      <span class="kpi-icon">${analyticsIcon(tile.icon)}</span><div class="kpi-foot">${tile.foot}</div></div>`).join("")}</div>`;
+}
+
+// Student list: everyone in scope with their standing, most absences first, ten at a time.
+function studentListTable(students, filter, showAll) {
+  const order = { dropped: 0, "at risk": 1, good: 2 };
+  const rows = students
+    .filter((student) => filter === "all" || (filter === "follow-up" ? student.standing !== "good" : student.standing === filter))
+    .sort((a, b) => b.absences - a.absences || order[a.standing] - order[b.standing] || sheetStudentName(a).localeCompare(sheetStudentName(b)));
+  if (!rows.length) {
+    return `<div class="empty">${filter === "all" ? "No students yet." : filter === "good" ? "No students in good standing." : "No students need follow-up."}</div>`;
+  }
+  const shown = showAll ? rows : rows.slice(0, 10);
+  const part = (standing) => standingParts.find((item) => item.key === standing);
+  return `<div class="table-wrap"><table class="student-list-table"><thead><tr><th>No</th><th>Student</th><th>Section</th><th>Program</th><th>Present</th><th>Late</th><th>Absences</th><th>Rate</th><th>Standing</th><th><span class="sr-only">Report</span></th></tr></thead><tbody>${shown.map((student, index) => `<tr>
+      <td>${index + 1}</td>
+      <td><strong>${escapeHtml(sheetStudentName(student))}</strong><small>${escapeHtml(student.username || "")}</small></td>
+      <td>${escapeHtml(student.section_name || "—")}</td><td>${escapeHtml(student.program)}</td>
+      <td>${student.present}</td><td>${student.late}</td><td>${student.absences}</td><td>${percentText(student.rate)}</td>
+      <td><span class="standing-pill"><span class="standing-dot" style="background:var(${part(student.standing).color})" aria-hidden="true"></span>${part(student.standing).label}</span></td>
+      <td><button type="button" class="btn btn-secondary btn-small" data-student-report="${Number(student.id)}" aria-label="View report for ${escapeHtml(sheetStudentName(student))}">View</button></td></tr>`).join("")}</tbody></table></div>
+    ${rows.length > 10 ? `<div class="student-list-more"><button type="button" class="btn btn-secondary btn-small" data-student-more>${showAll ? "Show fewer" : `Show all ${rows.length} students`}</button></div>` : ""}`;
 }
 
 async function loadAnalytics(main, semester = "") {
   const panel = main.querySelector("#analytics-panel");
   if (!panel) return;
   const body = panel.querySelector("[data-analytics-body]");
-  body.innerHTML = `<div class="analytics-loading"><div class="skeleton-block" style="height:84px"></div><div class="skeleton-block" style="height:240px"></div></div>`;
+  body.innerHTML = `<div class="analytics-loading"><div class="skeleton-block" style="height:110px"></div><div class="skeleton-block" style="height:300px"></div></div>`;
   const token = (panel.loadToken || 0) + 1;
   panel.loadToken = token;
   let data;
@@ -1076,28 +1242,56 @@ async function loadAnalytics(main, semester = "") {
   panel.querySelector("[data-analytics-semester]").value = String(data.semester);
   panel.querySelector("[data-analytics-caption]").textContent =
     `${data.semester === 1 ? "1st" : "2nd"} semester · ${data.scope} · ${displayDate(data.startDate)} to ${displayDate(data.endDate)}${data.asOf < data.startDate ? " · starts " + displayDate(data.startDate) : `, data through ${displayDate(data.asOf)}`}`;
-  const legend = [["--viz-present", "Present"], ["--viz-late", "Late"], ["--viz-absent", "Absent"]]
-    .map(([color, label]) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:var(${color})"></span>${label}</span>`).join("");
+  const legend = sessionSeries
+    .map((series) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:var(${series.color})"></span>${series.label}</span>`).join("");
+  const studentTotal = data.totals.students;
   body.innerHTML = `${analyticsTiles(data)}
     <div class="analytics-grid">
-      <figure class="chart-card chart-card-wide"><figcaption><strong>Attendance by Saturday</strong><span>Students present, late, and absent at each session</span></figcaption>
-        <div class="chart-legend">${legend}</div><div class="chart-area" data-chart-sessions></div>
+      <figure class="chart-card chart-card-main">
+        <div class="chart-card-head"><figcaption><strong>Attendance analytics</strong><span>Students present, late, and absent each Saturday</span></figcaption><div class="chart-legend">${legend}</div></div>
+        <div class="chart-area" data-chart-sessions></div>
         <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Saturday</th><th>Enrolled</th><th>Present</th><th>Late</th><th>Absent</th><th>Rate</th></tr></thead><tbody>${data.sessions.map((session) => `<tr><td>${escapeHtml(displayDate(session.date))}${session.inProgress ? " (in progress)" : ""}</td><td>${session.enrolled}</td><td>${session.present}</td><td>${session.late}</td><td>${session.inProgress ? "—" : session.absent}</td><td>${session.inProgress || !session.enrolled ? "—" : percentText(Math.round(((session.present + session.late) / session.enrolled) * 1000) / 10)}</td></tr>`).join("")}</tbody></table></div></details>
       </figure>
-      <figure class="chart-card chart-card-wide"><figcaption><strong>Attendance rate by section</strong><span>Present or late, out of Saturdays counted</span></figcaption>
+      <figure class="chart-card chart-card-side">
+        <div class="chart-card-head"><figcaption><strong>Standing</strong><span>3 late marks count as 1 absence</span></figcaption></div>
+        <div class="chart-area chart-donut" data-chart-standing></div>
+        <ul class="donut-legend">${standingParts.map((part) => {
+          const value = data.totals[part.total];
+          return `<li><span class="legend-dot" style="background:var(${part.color})" aria-hidden="true"></span>${part.label}<strong>${value}</strong><em>${studentTotal ? percentText(Math.round((value / studentTotal) * 1000) / 10) : "—"}</em></li>`;
+        }).join("")}</ul>
+      </figure>
+      <section class="chart-card chart-card-wide" aria-labelledby="student-list-title">
+        <div class="chart-card-head"><div class="chart-title"><strong id="student-list-title">Student list</strong><span>Most absences first</span></div>
+          <select class="pill-select" data-student-filter aria-label="Show students"><option value="all">All students</option><option value="follow-up">Need follow-up</option><option value="at risk">At risk</option><option value="dropped">Dropped</option><option value="good">Good standing</option></select></div>
+        <div data-student-list></div>
+      </section>
+      <figure class="chart-card chart-card-wide"><div class="chart-card-head"><figcaption><strong>Attendance rate by section</strong><span>Present or late, out of Saturdays counted</span></figcaption></div>
         <div class="chart-area" data-chart-sections></div>
         <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th><th>CWTS</th><th>LTS</th><th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td><td>${section.cwts}</td><td>${section.lts}</td><td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
       </figure>
-      <figure class="chart-card chart-card-wide"><figcaption><strong>Students to follow up</strong><span>Most absences first (3 late marks count as 1 absence)</span></figcaption>
-        ${followUpTable(data.students)}
-      </figure>
     </div>`;
-  bindStudentReportLinks(body);
+
+  const list = body.querySelector("[data-student-list]");
+  let filter = "all";
+  let showAll = false;
+  const renderList = () => {
+    list.innerHTML = studentListTable(data.students, filter, showAll);
+    bindStudentReportLinks(list);
+    list.querySelector("[data-student-more]")?.addEventListener("click", () => { showAll = !showAll; renderList(); });
+  };
+  body.querySelector("[data-student-filter]").addEventListener("change", (event) => {
+    filter = event.currentTarget.value;
+    showAll = false;
+    renderList();
+  });
+  renderList();
+
   // Charts are drawn to the width of their box, and again whenever that width changes
   // (the page fading in, a window resize, or the sidebar collapsing on small screens).
   panel.analyticsObserver?.disconnect();
   const charts = [
     [body.querySelector("[data-chart-sessions]"), (area) => drawSessionChart(area, data.sessions)],
+    [body.querySelector("[data-chart-standing]"), (area) => drawStandingDonut(area, data.totals)],
     [body.querySelector("[data-chart-sections]"), (area) => drawSectionChart(area, data.sections)]
   ];
   const widths = new Map();

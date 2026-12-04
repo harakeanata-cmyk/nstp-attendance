@@ -29,6 +29,20 @@ Run `npm test` to check the attendance policy calculations.
 
 For camera scanning on devices other than localhost, serve the app over HTTPS because browsers restrict camera access on insecure origins.
 
+## Archiving to a NAS
+
+Admins can send archived assignments straight to the school NAS (Synology, QNAP, or any NAS with WebDAV). Each upload is one ZIP file containing `assignment.txt` (the details and instructions), `submissions.csv` (every student revision, with name, email, school ID, program, and section), and all assignment and submission attachments.
+
+1. On the NAS, turn on WebDAV (on Synology: **Package Center → WebDAV Server**, HTTPS port 5006) and create a folder for the archives, such as `nstp-archives`.
+2. Make WebDAV reachable from the internet, for example with the NAS vendor's remote-access service (Synology QuickConnect or DDNS) or a router port forward. The Vercel deployment runs on the internet, so it cannot reach a NAS that is only on the school network. An installation running on a school computer can use the NAS's local address instead.
+3. In Vercel, open the project, then **Settings → Environment Variables**, and add:
+   - `NAS_WEBDAV_URL`: the folder's WebDAV address, for example `https://school-nas.example.edu:5006/nstp-archives`
+   - `NAS_USERNAME` and `NAS_PASSWORD`: a NAS account that may write to that folder (create a separate account for the app)
+   - `NAS_ALLOW_SELF_SIGNED=true`, only if the NAS uses its own self-signed certificate
+4. Redeploy. **Assignments → Archives** then shows the NAS as connected.
+
+Archive an assignment from **Assignments** or **Index**, then use **Send to NAS** (or **Send all archived to NAS**) in **Archives**. Every upload, including failed ones and the reason, is listed under **Sent to NAS** and in **Audit history**. Archives stay in the app until you delete them, so check the NAS copy before deleting.
+
 ## Keeping collaborator copies in sync
 
 The shared VS Code workspace settings fetch GitHub updates every three minutes, so incoming commits appear in Source Control. Auto-fetch does not overwrite local files; each collaborator still needs to use **Pull** or **Sync Changes** to apply updates safely.
@@ -60,6 +74,11 @@ Workspace modules are tracked in the page URL. The app opens to Attendance by de
 - **Assignments** combines assignment work and excuse letters in separate tabs. Students can open an assignment or facilitator activity to read its instructions, write a response, and attach up to three PDF/JPG/PNG files per revision; they can revise before the assignment closes. Admins can post assignments for all sections; facilitators can post activities for their assigned section and review only that section's submissions. Both can attach up to three files and set optional open/close dates. Each file is limited to 10 MiB; submission revisions and attachments remain available in the history.
 - Students can submit excuse letters with up to three PDF/JPG/PNG attachments (10 MiB each) from **Assignments**. Facilitators can approve or reject requests for their section; the decision and reviewer are recorded, and approval does not automatically alter attendance. Staff can open an individual attendance report from the student roster.
 - Students can request a void for their own attendance from **Attendance**. An authorized student scanner can request a void for a classmate in its assigned section after scanning that student's code. Requests leave attendance active until an admin or facilitator approves them; staff can also void attendance directly. Facilitators can grant one student in their section scanner access at a time. Revoking permission asks for confirmation.
-- There is no section-count limit.
+- There is no section-count limit. Admins can rename sections and delete empty ones (move a section's students and delete its activities first; its facilitators are unassigned automatically).
+- **User management** (admin): create accounts, edit any account's name, email, role, program, section, and school ID number, reset passwords (the person is signed out of every device), and delete accounts. Admins cannot change their own role or delete their own account, and the last admin account cannot be removed. Deleting a student also deletes their attendance, submissions, and excuse letters; assignments posted by a deleted staff account are kept.
+- Facilitators can be assigned, moved, or unassigned from **User management** (Facilitators and sections) or from **Sections**. Moving or unassigning a facilitator revokes the scanner access they granted in their previous section.
+- **CWTS & LTS** (admins and facilitators) lists students by program, with section and search filters and a CSV download for each list. Facilitators see their own section.
+- **Assignments** has a sub-menu: **Index** (a searchable table of every active assignment), **Assignments**, **Excuse letters**, and **Archives** (staff). Admins can edit, archive, restore, and delete any assignment; facilitators can do the same for activities posted to their own section. Archived assignments are hidden from students and closed to new responses; deleting an assignment permanently removes its submissions and attachments.
+- **Audit history** (admin) records who did what and when: sign-ins (including failed attempts), account, section, and facilitator changes, attendance scans and voids, assignment changes, archives, and NAS uploads. It can be searched by person, action, or details.
 
 The first-run setup creates the initial admin. Do not expose this app to the public internet without deploying it behind HTTPS and an appropriate production security setup.

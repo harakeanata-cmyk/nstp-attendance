@@ -4,8 +4,14 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{public/**,node_modules/html5-qrcode/**,node_modules/libsql/**,node_modules/@libsql/linux-x64-gnu/**}"
+      "includeFiles": "{public/**,node_modules/html5-qrcode/**,node_modules/libsql/**,node_modules/@libsql/linux-x64-gnu/**}",
+      "maxDuration": 60
     }
   },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ]
 }

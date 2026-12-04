@@ -36,7 +36,9 @@ const icons = {
   sections: "▤",
   submissions: "▧",
   assignments: "▧",
-  excuses: "▧"
+  excuses: "▧",
+  programs: "☷",
+  audit: "⧗"
 };
 
 function escapeHtml(value) {
@@ -362,11 +364,13 @@ function portalNavigation() {
   return [
     ["overview", "Overview"],
     ["attendance", "Attendance"],
-    ...(admin ? [["schedule", "Session times"], ["roster", "People"], ["sections", "Sections"]] : []),
+    ...(admin ? [["schedule", "Session times"], ["roster", "User management"], ["sections", "Sections"]] : []),
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
-    ["submissions", "Assignments"]
+    ...(admin || state.user.role === "facilitator" ? [["programs", "CWTS & LTS"]] : []),
+    ["submissions", "Assignments"],
+    ...(admin ? [["audit", "Audit history"]] : [])
   ];
 }
 
@@ -382,7 +386,7 @@ async function renderPortal() {
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
-      <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav></aside>
+      <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>${key === "submissions" ? `<div class="nav-sub" role="group" aria-label="Assignments menu">${submissionTabs().map(([tab, tabLabel]) => `<button type="button" class="nav-subitem ${state.activeView === "submissions" && tab === state.activeSubmissionTab ? "active" : ""}" data-subtab="${tab}">${tabLabel}</button>`).join("")}</div>` : ""}`).join("")}</nav></aside>
       <section id="main-content" class="main-content"></section>
     </div>
     <div id="student-report-modal-root"></div>`;
@@ -400,6 +404,10 @@ async function renderPortal() {
     });
 
   });
+  document.querySelectorAll("[data-subtab]").forEach((button) => button.addEventListener("click", () => {
+    state.activeSubmissionTab = button.dataset.subtab;
+    switchView("submissions").catch((error) => console.error(error));
+  }));
   document.getElementById("logout").addEventListener("click", async () => {
     try {
       await releaseCameraScanner();
@@ -442,6 +450,8 @@ async function renderView() {
     if (state.activeView === "sections") return await renderSections(main);
     if (state.activeView === "permissions") return await renderScannerPermissions(main);
     if (state.activeView === "submissions") return await renderSubmissions(main);
+    if (state.activeView === "programs") return await renderPrograms(main);
+    if (state.activeView === "audit") return await renderAudit(main);
   } catch (error) {
     main.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
   }
@@ -940,8 +950,12 @@ window.addEventListener("popstate", () => {
 });
 
 function normalizePortalView(view) {
-  if (view === "assignments" || view === "excuses") {
+  if (view === "assignments" || view === "excuses" || view === "archives") {
     state.activeSubmissionTab = view;
+    return "submissions";
+  }
+  if (view === "assignment-index") {
+    state.activeSubmissionTab = "index";
     return "submissions";
   }
   return view;
@@ -1282,9 +1296,9 @@ async function renderRoster(main) {
   ]);
   const facilitators = admin ? users.filter((user) => user.role === "facilitator") : [];
   const canViewCodes = admin || state.user.role === "facilitator";
-  const headingText = admin ? "People" : "My section";
+  const headingText = admin ? "User management" : "My section";
   const description = admin
-    ? "Create student and facilitator accounts. Students receive a personal QR code and barcode."
+    ? "Create, edit, and delete accounts, reset passwords, and assign facilitators to sections. Students receive a personal QR code and barcode."
     : `View your assigned section, ${state.user.sectionName || "—"}, add students, and access their attendance codes.`;
   const accountForm = !admin && !sectionAssigned
     ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign one before adding students.</div>`
@@ -1332,8 +1346,9 @@ async function renderRoster(main) {
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
-  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}">
+  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""}`.toLowerCase())}">
     <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
+    ${admin ? `<td><div class="row-actions"><button class="btn btn-secondary btn-small" type="button" data-edit-user="${user.id}">Edit</button><button class="btn btn-secondary btn-small" type="button" data-reset-password="${user.id}">Password</button>${user.id === state.user.id ? "" : `<button class="btn btn-danger btn-small" type="button" data-delete-user="${user.id}">Delete</button>`}</div></td>` : ""}
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
     <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>` : "—"}</td>
@@ -1351,9 +1366,10 @@ async function renderRoster(main) {
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
     <td>${escapeHtml(facilitator.username)}</td>
     <td>${escapeHtml(facilitator.section_name || "No section assigned")}</td>
+    <td><div class="row-actions"><select class="inline-select" data-facilitator-section="${facilitator.id}" aria-label="Section for ${escapeHtml(facilitator.full_name)}"><option value="">No section (unassigned)</option>${sections.map((section) => `<option value="${section.id}" ${section.id === facilitator.section_id ? "selected" : ""}>${escapeHtml(section.name)}</option>`).join("")}</select><button class="btn btn-secondary btn-small" type="button" data-facilitator-save="${facilitator.id}">Save</button></div></td>
   </tr>`).join("");
-  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Manage section assignments from the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
-      ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
+  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Assign, move, or unassign a facilitator: choose a section and select Save. You can also do this on the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
+      ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th><th>Change section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
     </section>` : "";
   const unassignedPanel = !admin ? `<section class="panel">
       <div class="panel-head"><div><h2>Unassigned students</h2><p>Assign legacy unassigned student accounts to ${escapeHtml(state.user.sectionName || "your section")}.</p></div><span class="badge">${unassignedStudents.length} waiting</span></div>
@@ -1364,7 +1380,7 @@ async function renderRoster(main) {
           : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
+  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
     <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
       ${accountForm}
@@ -1372,7 +1388,7 @@ async function renderRoster(main) {
     ${facilitatorPanel}
     ${unassignedPanel}
     <section class="panel"><div class="panel-head accounts-panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p id="accounts-count">${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div>
-      ${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}
+      <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}</div>
     </div>
       ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
     </section><div id="qr-modal-root"></div>`;
@@ -1394,26 +1410,27 @@ async function renderRoster(main) {
     });
     updateAccountFields();
   }
-  document.getElementById("accounts-role-filter")?.addEventListener("change", (event) => {
-    const role = event.currentTarget.value;
+  const applyAccountFilters = () => {
+    const role = document.getElementById("accounts-role-filter")?.value || "all";
+    const query = document.getElementById("accounts-search")?.value.trim().toLowerCase() || "";
     const rows = [...document.querySelectorAll("#accounts-table-body tr")];
     let visibleCount = 0;
     rows.forEach((row) => {
-      const visible = role === "all" || row.dataset.accountRole === role;
+      const visible = (role === "all" || row.dataset.accountRole === role) && (!query || row.dataset.search.includes(query));
       row.classList.toggle("hidden", !visible);
       if (visible) visibleCount += 1;
     });
     const table = document.getElementById("accounts-table-wrap");
     const empty = document.getElementById("accounts-filter-empty");
-    const count = document.getElementById("accounts-count");
-    const roleLabel = role === "all" ? "total account" : `${role} account`;
+    if (!table) return;
+    const noun = admin ? (role === "all" ? "account" : `${role} account`) : "student account";
     table.classList.toggle("hidden", visibleCount === 0);
     empty.classList.toggle("hidden", visibleCount !== 0);
-    empty.textContent = role === "all" ? "No accounts have been created." : `No ${roleLabel}s found.`;
-    count.textContent = role === "all"
-      ? `${visibleCount} total account${visibleCount === 1 ? "" : "s"}`
-      : `${visibleCount} ${roleLabel}${visibleCount === 1 ? "" : "s"}`;
-  });
+    empty.textContent = query ? "No accounts match your search." : `No ${noun}s found.`;
+    document.getElementById("accounts-count").textContent = `${visibleCount} ${role === "all" && admin ? "total account" : noun}${visibleCount === 1 ? "" : "s"}`;
+  };
+  document.getElementById("accounts-role-filter")?.addEventListener("change", applyAccountFilters);
+  document.getElementById("accounts-search")?.addEventListener("input", applyAccountFilters);
   document.querySelectorAll("[data-assign-student]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
     const error = document.getElementById("unassigned-students-error");
@@ -1440,6 +1457,7 @@ async function renderRoster(main) {
     } catch (failure) { error.textContent = errorText(failure); }
   });
   bindStudentReportLinks(main);
+  if (admin) bindUserManagement(main, users, sections, () => renderRoster(main));
   document.querySelectorAll("[data-student-number]").forEach((button) => button.addEventListener("click", async () => {
     const value = window.prompt(`School ID number for ${button.dataset.studentName}.
 This is the number under the barcode on the school ID card. Leave it empty to remove it.`, button.dataset.currentNumber);
@@ -1490,7 +1508,8 @@ async function renderSections(main) {
         </form>`
       : `<p class="section-facilitator-empty">Create a facilitator account in People first.</p>`;
     return `<article class="section-card"><button class="section-card-summary" type="button" data-section-details="${section.id}" aria-label="View ${escapeHtml(section.name)} section details"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span></button>
-      <div class="section-facilitator-list"><strong>Assigned facilitators</strong><span>${assignedFacilitators.length ? assignedFacilitators.map((facilitator) => `${escapeHtml(facilitator.full_name)} · ${escapeHtml(facilitator.username)}`).join(", ") : "No facilitator assigned"}</span></div>
+      <div class="row-actions section-card-actions"><button class="btn btn-secondary btn-small" type="button" data-rename-section="${section.id}">Rename</button><button class="btn btn-danger btn-small" type="button" data-delete-section="${section.id}">Delete</button></div>
+      <div class="section-facilitator-list"><strong>Assigned facilitators</strong>${assignedFacilitators.length ? `<ul class="facilitator-chips">${assignedFacilitators.map((facilitator) => `<li><span>${escapeHtml(facilitator.full_name)} · ${escapeHtml(facilitator.username)}</span><button class="link-button" type="button" data-unassign-facilitator="${facilitator.id}" data-name="${escapeHtml(facilitator.full_name)}" data-section-name="${escapeHtml(section.name)}">Unassign</button></li>`).join("")}</ul>` : "<span>No facilitator assigned</span>"}</div>
       ${assignmentControl}
     </article>`;
   }).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
@@ -1521,6 +1540,46 @@ async function renderSections(main) {
       error.textContent = errorText(failure);
       button.disabled = false;
     }
+  }));
+  document.querySelectorAll("[data-rename-section]").forEach((button) => button.addEventListener("click", () => {
+    const section = sections.find((item) => String(item.id) === button.dataset.renameSection);
+    if (!section) return;
+    openFormModal({
+      title: "Rename section",
+      fields: `<div class="field"><label for="rename-section-input">Section name</label><input id="rename-section-input" name="name" required maxlength="80" value="${escapeHtml(section.name)}"></div>`,
+      submitLabel: "Save name",
+      async onSubmit(values) {
+        await request(`/api/sections/${encodeURIComponent(section.id)}`, { method: "PATCH", body: values });
+        showToast(`Renamed to ${values.name.trim()}.`);
+        await renderSections(main);
+      }
+    });
+  }));
+  document.querySelectorAll("[data-delete-section]").forEach((button) => button.addEventListener("click", () => {
+    const section = sections.find((item) => String(item.id) === button.dataset.deleteSection);
+    if (!section) return;
+    confirmAction({
+      title: "Delete section?",
+      message: `<strong>${escapeHtml(section.name)}</strong> will be deleted and its facilitators unassigned. A section that still has students or activities cannot be deleted.`,
+      confirmLabel: "Delete section",
+      async onConfirm() {
+        await request(`/api/sections/${encodeURIComponent(section.id)}`, { method: "DELETE" });
+        showToast(`Deleted ${section.name}.`);
+        await renderSections(main);
+      }
+    });
+  }));
+  document.querySelectorAll("[data-unassign-facilitator]").forEach((button) => button.addEventListener("click", () => {
+    confirmAction({
+      title: "Unassign facilitator?",
+      message: `<strong>${escapeHtml(button.dataset.name)}</strong> will no longer manage ${escapeHtml(button.dataset.sectionName)}. Any scanner access they granted there is revoked.`,
+      confirmLabel: "Unassign",
+      async onConfirm() {
+        await request(`/api/users/${encodeURIComponent(button.dataset.unassignFacilitator)}/section`, { method: "PATCH", body: { sectionId: null } });
+        showToast(`Unassigned ${button.dataset.name}.`);
+        await renderSections(main);
+      }
+    });
   }));
   document.querySelectorAll("[data-section-details]").forEach((button) => {
     const section = sections.find((item) => String(item.id) === button.dataset.sectionDetails);
@@ -1562,11 +1621,9 @@ function showSectionDetails(section, facilitators, students, trigger) {
 }
 
 async function renderSubmissions(main) {
-  const tabLabels = [
-    ["assignments", "Assignments"],
-    ["excuses", "Excuse letters"]
-  ];
-  main.innerHTML = `${heading("Assignments", "Manage assignments, reflections, and excuse letters.", "Learning module")}
+  const tabLabels = submissionTabs();
+  if (!tabLabels.some(([tab]) => tab === state.activeSubmissionTab)) state.activeSubmissionTab = "assignments";
+  main.innerHTML = `${heading("Assignments", "Manage assignments, reflections, excuse letters, and archives.", "Learning module")}
     <div class="submission-tabs" role="group" aria-label="Assignment and excuse-letter views">${tabLabels.map(([tab, label]) => `<button class="btn ${tab === state.activeSubmissionTab ? "btn-primary" : "btn-secondary"} btn-small" type="button" data-submission-tab="${tab}" aria-pressed="${tab === state.activeSubmissionTab}">${label}</button>`).join("")}</div>
     <div id="submission-module-content"></div>`;
   const content = document.getElementById("submission-module-content");
@@ -1578,9 +1635,10 @@ async function renderSubmissions(main) {
       button.classList.toggle("btn-secondary", !active);
       button.setAttribute("aria-pressed", String(active));
     });
+    document.querySelectorAll("[data-subtab]").forEach((button) => button.classList.toggle("active", button.dataset.subtab === tab));
     content.innerHTML = `<div class="loading">Loading…</div>`;
     try {
-      await (tab === "excuses" ? renderExcuses : renderAssignments)(content);
+      await ({ index: renderAssignmentIndex, excuses: renderExcuses, archives: renderArchives }[tab] || renderAssignments)(content);
     } catch (error) {
       content.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
     }
@@ -1628,7 +1686,7 @@ async function renderAssignments(main) {
         document.getElementById("assignment-error").textContent = errorText(error);
       }
     });
-    document.querySelectorAll("[data-submissions]").forEach((button) => button.addEventListener("click", () => showSubmissions(button.dataset.submissions, button.dataset.title)));
+    bindAssignmentActions(main, assignments, () => renderAssignments(main));
   } else {
     document.querySelectorAll("[data-open-assignment]").forEach((button) => button.addEventListener("click", () => {
       const assignment = assignments.find((item) => String(item.id) === button.dataset.openAssignment);
@@ -1714,7 +1772,7 @@ function renderAssignmentCard(item, staff, facilitator) {
   const dateRange = `${item.open_date ? `Opens ${escapeHtml(displayDate(item.open_date))}` : "Open now"} · ${item.due_date ? `Closes ${escapeHtml(displayDate(item.due_date))}` : "No closing date"}`;
   if (staff) {
     const audience = item.section_name ? escapeHtml(item.section_name) : facilitator ? "All sections" : "";
-    return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${dateRange} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}${audience ? ` · ${audience}` : ""}</div>${attachmentLinks(item.files)}<button class="btn btn-secondary btn-small" style="margin-top:12px" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">Review submissions & history</button></article>`;
+    return `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div><div class="assignment-meta">${dateRange} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}${audience ? ` · ${audience}` : ""}</div>${attachmentLinks(item.files)}${assignmentActionButtons(item)}</article>`;
   }
   const submitted = Boolean(item.submission);
   const unopened = item.open_date && state.today < item.open_date;
@@ -1777,7 +1835,7 @@ function showStudentAssignment(assignment, main, trigger) {
         body: new FormData(form)
       });
       close();
-      await renderAssignments(main);
+      await (typeof main === "function" ? main() : renderAssignments(main));
     } catch (error) {
       message.textContent = errorText(error);
       submitButton.disabled = false;
@@ -1819,6 +1877,462 @@ async function showStudentSubmissionHistory(id, title) {
   } catch (error) {
     root.querySelector(".loading").textContent = errorText(error);
   }
+}
+
+// ---------- Shared dialogs ----------
+
+// Opens a form in a dialog. onSubmit receives the form values; throwing shows the error in the dialog.
+function openFormModal({ title, description = "", fields, submitLabel, danger = false, onSubmit, onOpen }) {
+  const root = document.createElement("div");
+  root.className = "modal-backdrop";
+  root.innerHTML = `<form class="modal form-modal" role="dialog" aria-modal="true" aria-labelledby="form-modal-title">
+    <h2 id="form-modal-title">${escapeHtml(title)}</h2>
+    ${description ? `<p class="subtle form-modal-description">${description}</p>` : ""}
+    ${fields}
+    <div class="form-error" role="alert"></div>
+    <div class="modal-actions"><button type="button" class="btn btn-secondary" data-cancel>Cancel</button><button type="submit" class="btn ${danger ? "btn-danger-solid" : "btn-primary"}">${escapeHtml(submitLabel)}</button></div>
+  </form>`;
+  document.body.appendChild(root);
+  const form = root.querySelector("form");
+  const previousFocus = document.activeElement;
+  const close = () => {
+    root.remove();
+    document.removeEventListener("keydown", handleKeydown);
+    if (previousFocus?.isConnected) previousFocus.focus();
+  };
+  const handleKeydown = (event) => {
+    if (event.key === "Escape") close();
+  };
+  document.addEventListener("keydown", handleKeydown);
+  root.addEventListener("click", (event) => {
+    if (event.target === root || event.target.closest("[data-cancel]")) close();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    const error = form.querySelector(".form-error");
+    submit.disabled = true;
+    error.textContent = "";
+    try {
+      await onSubmit(Object.fromEntries(new FormData(form)), form);
+      close();
+    } catch (failure) {
+      error.textContent = errorText(failure);
+      submit.disabled = false;
+    }
+  });
+  onOpen?.(form);
+  (form.querySelector("input:not([type=hidden]), select, textarea") || form.querySelector("button[type=submit]")).focus();
+  return { close, form };
+}
+
+function confirmAction({ title, message, confirmLabel, onConfirm }) {
+  return openFormModal({ title, description: message, fields: "", submitLabel: confirmLabel, danger: true, onSubmit: onConfirm });
+}
+
+function showToast(message, tone = "good") {
+  document.querySelector(".toast")?.remove();
+  const toast = document.createElement("div");
+  toast.className = `toast ${tone}`;
+  toast.setAttribute("role", tone === "bad" ? "alert" : "status");
+  toast.textContent = message;
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 5000);
+}
+
+function displayTimestamp(value) {
+  if (!value) return "—";
+  const date = new Date(`${String(value).replace(" ", "T")}Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-PH", { timeZone: state.timeZone, dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function downloadCsv(fileName, rows) {
+  const cell = (value) => {
+    const text = value === null || value === undefined ? "" : String(value);
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const blob = new Blob([`﻿${rows.map((row) => row.map(cell).join(",")).join("\r\n")}\r\n`], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+// ---------- Assignments: index, actions, archives ----------
+
+function submissionTabs() {
+  const staff = ["admin", "facilitator"].includes(state.user.role);
+  return [
+    ["index", "Index"],
+    ["assignments", "Assignments"],
+    ["excuses", "Excuse letters"],
+    ...(staff ? [["archives", "Archives"]] : [])
+  ];
+}
+
+function canManageAssignment(item) {
+  return state.user.role === "admin" ||
+    (state.user.role === "facilitator" && Boolean(item.section_id) && item.section_id === state.user.sectionId);
+}
+
+function assignmentStatus(item) {
+  if (item.archived_at) return ["Archived", "not-yet"];
+  if (item.open_date && state.today < item.open_date) return ["Upcoming", "not-yet"];
+  if (item.due_date && state.today > item.due_date) return ["Closed", "absent"];
+  return ["Open", "submitted"];
+}
+
+function assignmentActionButtons(item, { compact = false } = {}) {
+  const manage = canManageAssignment(item);
+  const archived = Boolean(item.archived_at);
+  const label = (full, short) => compact ? short : full;
+  return `<div class="row-actions">
+    <button class="btn btn-secondary btn-small" type="button" data-submissions="${item.id}" data-title="${escapeHtml(item.title)}">${label("Review submissions & history", "Review")}</button>
+    ${manage && !archived ? `<button class="btn btn-secondary btn-small" type="button" data-edit-assignment="${item.id}">Edit</button>` : ""}
+    ${manage ? `<button class="btn btn-secondary btn-small" type="button" data-archive-assignment="${item.id}" data-archive="${archived ? "false" : "true"}">${archived ? "Restore" : "Archive"}</button>` : ""}
+    ${archived && state.user.role === "admin" ? `<button class="btn btn-primary btn-small" type="button" data-nas-assignment="${item.id}">Send to NAS</button>` : ""}
+    ${manage ? `<button class="btn btn-danger btn-small" type="button" data-delete-assignment="${item.id}">Delete</button>` : ""}
+  </div>`;
+}
+
+function bindAssignmentActions(container, items, rerender) {
+  const find = (id) => items.find((item) => String(item.id) === String(id));
+  container.querySelectorAll("[data-submissions]").forEach((button) => button.addEventListener("click", () => showSubmissions(button.dataset.submissions, button.dataset.title)));
+  container.querySelectorAll("[data-edit-assignment]").forEach((button) => button.addEventListener("click", () => {
+    const item = find(button.dataset.editAssignment);
+    if (!item) return;
+    openFormModal({
+      title: "Edit assignment",
+      description: "Students see the changes right away. Existing submissions are kept.",
+      fields: `<div class="field"><label for="edit-assignment-title">Title</label><input id="edit-assignment-title" name="title" maxlength="120" required value="${escapeHtml(item.title)}"></div>
+        <div class="field"><label for="edit-assignment-instructions">Instructions / reflection prompt</label><textarea id="edit-assignment-instructions" name="instructions" maxlength="5000" required>${escapeHtml(item.instructions)}</textarea></div>
+        <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date" value="${escapeHtml(item.open_date || "")}"></label><label class="field">Closes on (optional)<input name="dueDate" type="date" value="${escapeHtml(item.due_date || "")}"></label></div>`,
+      submitLabel: "Save changes",
+      async onSubmit(values) {
+        await request(`/api/assignments/${encodeURIComponent(item.id)}`, { method: "PATCH", body: values });
+        showToast(`Saved "${values.title.trim()}".`);
+        await rerender();
+      }
+    });
+  }));
+  container.querySelectorAll("[data-archive-assignment]").forEach((button) => button.addEventListener("click", async () => {
+    const item = find(button.dataset.archiveAssignment);
+    const archive = button.dataset.archive === "true";
+    button.disabled = true;
+    try {
+      await request(`/api/assignments/${encodeURIComponent(button.dataset.archiveAssignment)}/archive`, { method: "POST", body: { archived: archive } });
+      showToast(archive ? `"${item?.title}" moved to Archives. Students no longer see it.` : `"${item?.title}" restored. Students can see it again.`);
+      await rerender();
+    } catch (error) {
+      showToast(errorText(error), "bad");
+      button.disabled = false;
+    }
+  }));
+  container.querySelectorAll("[data-delete-assignment]").forEach((button) => button.addEventListener("click", () => {
+    const item = find(button.dataset.deleteAssignment);
+    if (!item) return;
+    confirmAction({
+      title: "Delete assignment?",
+      message: `<strong>${escapeHtml(item.title)}</strong> and all of its student submissions, revisions, and attachments will be permanently deleted. To keep a copy, archive it and send it to the NAS first.`,
+      confirmLabel: "Delete permanently",
+      async onConfirm() {
+        await request(`/api/assignments/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        showToast(`Deleted "${item.title}".`);
+        await rerender();
+      }
+    });
+  }));
+  container.querySelectorAll("[data-nas-assignment]").forEach((button) => button.addEventListener("click", async () => {
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "Sending…";
+    try {
+      const result = await request(`/api/assignments/${encodeURIComponent(button.dataset.nasAssignment)}/nas`, { method: "POST", body: {} });
+      showToast(`Sent ${result.fileName} (${formatFileSize(result.size)}) to the NAS.`);
+      await rerender();
+    } catch (error) {
+      showToast(errorText(error), "bad");
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }));
+}
+
+async function renderAssignmentIndex(main) {
+  const assignments = await request("/api/assignments");
+  const staff = ["admin", "facilitator"].includes(state.user.role);
+  const rows = assignments.map((item, index) => {
+    const [status, tone] = assignmentStatus(item);
+    const audience = item.section_name || "All sections";
+    const studentStatus = item.submission ? ["Submitted", "submitted"] : [status, tone];
+    return `<tr data-index-row data-search="${escapeHtml(`${item.title} ${audience}`.toLowerCase())}">
+      <td>${index + 1}</td>
+      <td class="person">${staff ? escapeHtml(item.title) : `<button class="assignment-title-button" type="button" data-open-assignment="${item.id}">${escapeHtml(item.title)}</button>`}</td>
+      ${staff ? `<td>${escapeHtml(audience)}</td>` : ""}
+      <td>${item.open_date ? escapeHtml(displayDate(item.open_date)) : "Open now"}</td>
+      <td>${item.due_date ? escapeHtml(displayDate(item.due_date)) : "No closing date"}</td>
+      <td><span class="badge ${staff ? tone : studentStatus[1]}">${staff ? status : studentStatus[0]}</span></td>
+      ${staff ? `<td>${Number(item.submission_count)}</td><td>${assignmentActionButtons(item, { compact: true })}</td>` : `<td><button class="btn btn-primary btn-small" type="button" data-open-assignment="${item.id}">Open</button></td>`}
+    </tr>`;
+  }).join("");
+  const headers = `<th>#</th><th>Title</th>${staff ? "<th>Audience</th>" : ""}<th>Opens</th><th>Closes</th><th>Status</th>${staff ? "<th>Submitted</th><th>Actions</th>" : "<th>Action</th>"}`;
+  main.innerHTML = `<div class="submission-section-heading"><h2>Assignment index</h2><p>Every active assignment and activity at a glance. Archived ones are in ${staff ? "Archives" : "your instructor's archives"}.</p></div>
+    <section class="panel"><div class="panel-head"><div><h2>All assignments</h2><p id="index-count">${assignments.length} assignment${assignments.length === 1 ? "" : "s"}</p></div>
+      <label class="search-field" for="index-search">Search<input id="index-search" type="search" placeholder="Title or section" autocomplete="off"></label></div>
+      ${assignments.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div><div id="index-empty" class="empty hidden">No assignments match your search.</div>` : `<div class="empty">No assignments have been posted yet.</div>`}
+    </section>`;
+  document.getElementById("index-search").addEventListener("input", (event) => {
+    const query = event.currentTarget.value.trim().toLowerCase();
+    let visible = 0;
+    main.querySelectorAll("[data-index-row]").forEach((row) => {
+      const show = !query || row.dataset.search.includes(query);
+      row.classList.toggle("hidden", !show);
+      if (show) visible += 1;
+    });
+    document.getElementById("index-empty")?.classList.toggle("hidden", visible !== 0);
+    document.getElementById("index-count").textContent = `${visible} assignment${visible === 1 ? "" : "s"}`;
+  });
+  if (staff) {
+    bindAssignmentActions(main, assignments, () => renderAssignmentIndex(main));
+  } else {
+    main.querySelectorAll("[data-open-assignment]").forEach((button) => button.addEventListener("click", () => {
+      const assignment = assignments.find((item) => String(item.id) === button.dataset.openAssignment);
+      if (assignment) showStudentAssignment(assignment, () => renderAssignmentIndex(main), button);
+    }));
+  }
+}
+
+async function renderArchives(main) {
+  const admin = state.user.role === "admin";
+  const [archived, exportData] = await Promise.all([
+    request("/api/assignments?archived=1"),
+    admin ? request("/api/archives/exports") : Promise.resolve(null)
+  ]);
+  const nas = exportData?.nas;
+  const nasPanel = admin ? `<section class="panel nas-panel"><div class="panel-head"><div><h2>NAS storage</h2>
+      <p>${nas.configured
+        ? `Connected. Archives are uploaded to <strong>${escapeHtml(nas.destination)}</strong> as ZIP files containing the assignment, a submissions spreadsheet, and every attachment.`
+        : "Not connected yet. In Vercel, add the environment variables <strong>NAS_WEBDAV_URL</strong> (the NAS folder's WebDAV address), <strong>NAS_USERNAME</strong>, and <strong>NAS_PASSWORD</strong>, then redeploy."}</p></div>
+      <span class="badge ${nas.configured ? "submitted" : "absent"}">${nas.configured ? "Connected" : "Not connected"}</span></div>
+      ${nas.configured && archived.length ? `<button class="btn btn-primary btn-small" type="button" id="send-all-nas">Send all ${archived.length} archived to NAS</button>` : ""}
+    </section>` : "";
+  const cards = archived.map((item) => `<article class="assignment-card">
+      <div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge">${Number(item.submission_count)} submitted</span></div>
+      <div class="assignment-meta">Archived ${escapeHtml(displayTimestamp(item.archived_at))} · Posted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))} · ${escapeHtml(item.section_name || "All sections")}</div>
+      ${attachmentLinks(item.files)}
+      ${assignmentActionButtons(item)}
+    </article>`).join("");
+  const exportsPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Sent to NAS</h2><p>Every archive upload, newest first.</p></div></div>
+      ${exportData.exports.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Assignment</th><th>File</th><th>Size</th><th>Status</th><th>By</th></tr></thead><tbody>${exportData.exports.map((item) => `<tr>
+        <td>${escapeHtml(displayTimestamp(item.created_at))}</td><td class="person">${escapeHtml(item.title)}</td><td class="file-name">${escapeHtml(item.file_name)}</td>
+        <td>${formatFileSize(item.size_bytes)}</td><td><span class="badge ${item.status === "sent" ? "submitted" : "absent"}" ${item.error ? `title="${escapeHtml(item.error)}"` : ""}>${escapeHtml(item.status)}</span>${item.error ? `<div class="muted small-note">${escapeHtml(item.error)}</div>` : ""}</td><td>${escapeHtml(item.created_by_name || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nothing has been sent to the NAS yet.</div>`}
+    </section>` : "";
+  main.innerHTML = `<div class="submission-section-heading"><h2>Archives</h2><p>Archived assignments are hidden from students and closed to new responses. Their submission history is kept until you delete it. Restore one to make it active again.</p></div>
+    ${nasPanel}
+    <section class="assignment-list">${archived.length ? cards : `<div class="panel empty">No archived assignments. Use Archive on an assignment to move it here.</div>`}</section>
+    ${exportsPanel}`;
+  bindAssignmentActions(main, archived, () => renderArchives(main));
+  document.getElementById("send-all-nas")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    let sent = 0;
+    const failures = [];
+    for (const item of archived) {
+      button.textContent = `Sending ${sent + failures.length + 1} of ${archived.length}…`;
+      try {
+        await request(`/api/assignments/${encodeURIComponent(item.id)}/nas`, { method: "POST", body: {} });
+        sent += 1;
+      } catch (error) {
+        failures.push(`${item.title}: ${errorText(error)}`);
+      }
+    }
+    showToast(failures.length ? `Sent ${sent} of ${archived.length}. ${failures[0]}` : `Sent all ${sent} archives to the NAS.`, failures.length ? "bad" : "good");
+    await renderArchives(main);
+  });
+}
+
+// ---------- CWTS and LTS lists ----------
+
+async function renderPrograms(main) {
+  const users = await request("/api/users");
+  const admin = state.user.role === "admin";
+  const students = users.filter((user) => user.role === "student");
+  const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  main.innerHTML = `${heading("CWTS & LTS lists", admin ? "Students in each NSTP program across all sections." : `Students in each NSTP program in ${state.user.sectionName || "your section"}.`, "Programs")}
+    <section class="panel"><div class="program-filters">
+      ${admin ? `<label class="search-field" for="program-section">Section<select id="program-section"><option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select></label>` : ""}
+      <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>
+    </div></section>
+    <div class="program-grid" id="program-lists"></div>`;
+  const draw = () => {
+    const section = document.getElementById("program-section")?.value || "";
+    const query = document.getElementById("program-search").value.trim().toLowerCase();
+    const filtered = students.filter((student) => (!section || student.section_name === section) &&
+      (!query || `${student.full_name} ${student.username} ${student.student_number || ""}`.toLowerCase().includes(query)));
+    document.getElementById("program-lists").innerHTML = ["CWTS", "LTS"].map((program) => {
+      const list = filtered.filter((student) => (student.program || "CWTS") === program);
+      return `<section class="panel"><div class="panel-head"><div><h2>${program}</h2><p>${program === "CWTS" ? "Civic Welfare Training Service" : "Literacy Training Service"} · ${list.length} student${list.length === 1 ? "" : "s"}</p></div>
+          <button class="btn btn-secondary btn-small" type="button" data-program-csv="${program}" ${list.length ? "" : "disabled"}>Download CSV</button></div>
+        ${list.length ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${list.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No ${program} students${query || section ? " match these filters" : " yet"}.</div>`}
+      </section>`;
+    }).join("");
+    document.querySelectorAll("[data-program-csv]").forEach((button) => button.addEventListener("click", () => {
+      const program = button.dataset.programCsv;
+      const list = filtered.filter((student) => (student.program || "CWTS") === program);
+      downloadCsv(`${program.toLowerCase()}-students${section ? `-${section.replace(/[^a-z0-9]+/gi, "-")}` : ""}.csv`, [
+        ["#", "Name", "Email / username", "School ID", "Section", "Program"],
+        ...list.map((student, index) => [index + 1, student.full_name, student.username, student.student_number || "", student.section_name || "", program])
+      ]);
+    }));
+  };
+  document.getElementById("program-search").addEventListener("input", draw);
+  document.getElementById("program-section")?.addEventListener("change", draw);
+  draw();
+}
+
+// ---------- Audit history ----------
+
+async function renderAudit(main) {
+  let entries = [];
+  let hasMore = false;
+  let search = "";
+  main.innerHTML = `${heading("Audit history", "Who changed what, and when: sign-ins, account and section changes, attendance, assignments, and archives.", "Admin tools")}
+    <section class="panel"><div class="panel-head"><div><h2>Activity</h2><p id="audit-count">Loading…</p></div>
+      <form id="audit-search-form" class="audit-search"><label class="search-field" for="audit-search">Search<input id="audit-search" type="search" placeholder="Person, action, or details" autocomplete="off"></label><button class="btn btn-secondary btn-small" type="submit">Search</button></form></div>
+      <div id="audit-list"></div>
+      <div class="toolbar audit-more"><button class="btn btn-secondary btn-small hidden" type="button" id="audit-more">Load older entries</button></div>
+    </section>`;
+  const list = document.getElementById("audit-list");
+  const more = document.getElementById("audit-more");
+  const draw = () => {
+    document.getElementById("audit-count").textContent = `${entries.length}${hasMore ? "+" : ""} entr${entries.length === 1 ? "y" : "ies"}${search ? ` matching "${search}"` : ""}`;
+    list.innerHTML = entries.length
+      ? `<div class="table-wrap"><table class="audit-table"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Details</th></tr></thead><tbody>${entries.map((entry) => `<tr>
+          <td>${escapeHtml(displayTimestamp(entry.created_at))}</td>
+          <td class="person">${escapeHtml(entry.actor_name || "Unknown / signed out")}${entry.actor_role ? ` <span class="badge">${escapeHtml(entry.actor_role)}</span>` : ""}</td>
+          <td>${escapeHtml(entry.action)}</td><td class="audit-details">${escapeHtml(entry.details || "—")}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="empty">${search ? "No entries match your search." : "No activity has been recorded yet."}</div>`;
+    more.classList.toggle("hidden", !hasMore);
+  };
+  const load = async (append = false) => {
+    const parameters = new URLSearchParams();
+    if (search) parameters.set("search", search);
+    if (append && entries.length) parameters.set("before", entries[entries.length - 1].id);
+    const data = await request(`/api/audit?${parameters}`);
+    entries = append ? [...entries, ...data.entries] : data.entries;
+    hasMore = data.hasMore;
+    draw();
+  };
+  document.getElementById("audit-search-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    search = document.getElementById("audit-search").value.trim();
+    try { await load(); } catch (error) { showToast(errorText(error), "bad"); }
+  });
+  more.addEventListener("click", async () => {
+    more.disabled = true;
+    try { await load(true); } catch (error) { showToast(errorText(error), "bad"); }
+    more.disabled = false;
+  });
+  await load();
+}
+
+// ---------- User management (admin) ----------
+
+function userFormFields(user, sections) {
+  const self = user.id === state.user.id;
+  const sectionOptions = `<option value="">No section</option>${sections.map((section) => `<option value="${section.id}" ${section.id === user.section_id ? "selected" : ""}>${escapeHtml(section.name)}</option>`).join("")}`;
+  return `<div class="field"><label for="edit-user-name">Full name</label><input id="edit-user-name" name="fullName" required minlength="2" maxlength="100" value="${escapeHtml(user.full_name)}"></div>
+    <div class="field"><label for="edit-user-email">Institutional email / username</label><input id="edit-user-email" name="email" required maxlength="254" value="${escapeHtml(user.username)}"></div>
+    <div class="field-row">
+      <label class="field">Role<select name="role" data-edit-role ${self ? "disabled" : ""}>${["student", "facilitator", "admin"].map((role) => `<option value="${role}" ${role === user.role ? "selected" : ""}>${role[0].toUpperCase()}${role.slice(1)}</option>`).join("")}</select></label>
+      <label class="field" data-edit-student-only>Program<select name="program">${["CWTS", "LTS"].map((program) => `<option value="${program}" ${program === (user.program || "CWTS") ? "selected" : ""}>${program}</option>`).join("")}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field" data-edit-section>Section<select name="sectionId">${sectionOptions}</select></label>
+      <label class="field" data-edit-student-only>School ID number (optional)<input name="studentNumber" maxlength="30" value="${escapeHtml(user.student_number || "")}"></label>
+    </div>
+    ${self ? `<p class="subtle">You cannot change your own role.</p>` : ""}`;
+}
+
+function bindUserManagement(main, users, sections, rerender) {
+  const find = (id) => users.find((user) => String(user.id) === String(id));
+  main.querySelectorAll("[data-edit-user]").forEach((button) => button.addEventListener("click", () => {
+    const user = find(button.dataset.editUser);
+    if (!user) return;
+    openFormModal({
+      title: `Edit ${user.full_name}`,
+      fields: userFormFields(user, sections),
+      submitLabel: "Save changes",
+      onOpen(form) {
+        const role = form.querySelector("[data-edit-role]");
+        const update = () => {
+          form.querySelectorAll("[data-edit-student-only]").forEach((field) => field.classList.toggle("hidden", role.value !== "student"));
+          form.querySelector("[data-edit-section]").classList.toggle("hidden", role.value === "admin");
+        };
+        role.addEventListener("change", update);
+        update();
+      },
+      async onSubmit(values) {
+        if (!("role" in values)) values.role = user.role;
+        await request(`/api/users/${encodeURIComponent(user.id)}`, { method: "PATCH", body: values });
+        showToast(`Saved ${values.fullName.trim()}.`);
+        await rerender();
+      }
+    });
+  }));
+  main.querySelectorAll("[data-reset-password]").forEach((button) => button.addEventListener("click", () => {
+    const user = find(button.dataset.resetPassword);
+    if (!user) return;
+    openFormModal({
+      title: `Reset password for ${user.full_name}`,
+      description: user.id === state.user.id
+        ? "Choose a new password for your own account."
+        : "Choose a new password and give it to the person directly. They will be signed out of every device.",
+      fields: `<div class="field"><label for="reset-password-input">New password (at least 10 characters)</label><input id="reset-password-input" name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></div>
+        <label class="checkbox-line"><input type="checkbox" data-show-password> Show password</label>`,
+      submitLabel: "Reset password",
+      onOpen(form) {
+        form.querySelector("[data-show-password]").addEventListener("change", (event) => {
+          form.querySelector("#reset-password-input").type = event.currentTarget.checked ? "text" : "password";
+        });
+      },
+      async onSubmit(values) {
+        await request(`/api/users/${encodeURIComponent(user.id)}/password`, { method: "POST", body: values });
+        showToast(`Password reset for ${user.full_name}.`);
+      }
+    });
+  }));
+  main.querySelectorAll("[data-delete-user]").forEach((button) => button.addEventListener("click", () => {
+    const user = find(button.dataset.deleteUser);
+    if (!user) return;
+    confirmAction({
+      title: "Delete account?",
+      message: `<strong>${escapeHtml(user.full_name)}</strong> (${escapeHtml(user.username)}) will be permanently deleted.${user.role === "student" ? " Their attendance records, submissions, and excuse letters are deleted too." : " Assignments they posted are kept."}`,
+      confirmLabel: "Delete account",
+      async onConfirm() {
+        await request(`/api/users/${encodeURIComponent(user.id)}`, { method: "DELETE" });
+        showToast(`Deleted ${user.full_name}.`);
+        await rerender();
+      }
+    });
+  }));
+  main.querySelectorAll("[data-facilitator-save]").forEach((button) => button.addEventListener("click", async () => {
+    const select = main.querySelector(`[data-facilitator-section="${button.dataset.facilitatorSave}"]`);
+    button.disabled = true;
+    try {
+      await request(`/api/users/${encodeURIComponent(button.dataset.facilitatorSave)}/section`, { method: "PATCH", body: { sectionId: select.value || null } });
+      showToast(select.value ? "Facilitator assigned." : "Facilitator unassigned.");
+      await rerender();
+    } catch (error) {
+      showToast(errorText(error), "bad");
+      button.disabled = false;
+    }
+  }));
 }
 
 // On small screens tables are shown as stacked cards (see style.css), so each cell carries its

@@ -671,13 +671,12 @@ async function renderOverview(main) {
   main.innerHTML = `${dashboardHero}
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     <section class="panel">
-      <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div><button class="btn btn-secondary btn-small" id="open-attendance">View attendance</button></div>
+      <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div></div>
       ${attendanceTable(students, state.user.role === "student")}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Assignments</h2><p>${assignments.length ? "Review the latest assignment or continue your response." : "Assignments and excuse letters are available in this module."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open assignments</button></div>
       ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments and activities posted for your section will appear here.</div>`}
     </section>`;
-  document.getElementById("open-attendance").addEventListener("click", () => switchView("attendance"));
   document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
   document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.dashboardView));

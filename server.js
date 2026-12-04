@@ -36,13 +36,21 @@ const uploadDirectory = path.join(dataDirectory, "uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
 // Turso (libSQL) settings, as on Vercel, so every server instance shares one database. Vercel's Turso
 // integration can add a custom prefix to the variable names, e.g. STORAGE_TURSO_DATABASE_URL.
+// The prefix is chosen in Vercel (default STORAGE), so also accept any *_URL variable holding a
+// libsql:// address, with its token in the matching *_AUTH_TOKEN or *_TOKEN variable.
 function findSharedDatabaseSettings(env = process.env) {
+  const isLibsqlUrl = (key) => /^(libsql|https?|wss?):\/\//.test(env[key] || "");
+  const keys = Object.keys(env).sort();
   const urlKey = (env.TURSO_DATABASE_URL && "TURSO_DATABASE_URL") ||
-    Object.keys(env).sort().find((key) => key.endsWith("_TURSO_DATABASE_URL") && env[key]) ||
-    (env.LIBSQL_URL && "LIBSQL_URL");
-  if (!urlKey) return null;
-  const prefix = urlKey.endsWith("TURSO_DATABASE_URL") ? urlKey.slice(0, -"TURSO_DATABASE_URL".length) : "";
-  const tokenKey = [`${prefix}TURSO_AUTH_TOKEN`, "TURSO_AUTH_TOKEN", "LIBSQL_AUTH_TOKEN"].find((key) => env[key]);
+    keys.find((key) => key.endsWith("_TURSO_DATABASE_URL") && env[key]) ||
+    (env.LIBSQL_URL && "LIBSQL_URL") ||
+    keys.find((key) => key.endsWith("_URL") && (env[key] || "").startsWith("libsql://"));
+  if (!urlKey || !isLibsqlUrl(urlKey)) return null;
+  const stem = urlKey.replace(/(TURSO_DATABASE_URL|DATABASE_URL|URL)$/, "");
+  const tokenKey = [
+    `${stem}TURSO_AUTH_TOKEN`, `${stem}AUTH_TOKEN`, `${stem}TOKEN`, `${stem}DATABASE_AUTH_TOKEN`,
+    "TURSO_AUTH_TOKEN", "LIBSQL_AUTH_TOKEN"
+  ].find((key) => env[key]);
   return { url: env[urlKey], authToken: tokenKey ? env[tokenKey] : undefined, source: urlKey };
 }
 

@@ -851,11 +851,11 @@ function percentText(value) {
   return value === null || value === undefined ? "—" : `${Number(value).toFixed(value % 1 ? 1 : 0)}%`;
 }
 
-function niceMax(value) {
-  if (value <= 5) return 5;
-  const magnitude = 10 ** Math.floor(Math.log10(value));
-  const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((candidate) => value / candidate <= 5) || 10 * magnitude;
-  return Math.ceil(value / step) * step;
+// Axis top and a whole-number step (student counts), at most five gridlines above zero.
+function niceScale(value) {
+  const magnitude = 10 ** Math.floor(Math.log10(Math.max(1, value)));
+  const step = [0.1, 0.2, 0.5, 1, 2, 5, 10].map((factor) => Math.max(1, factor * magnitude)).find((candidate) => Math.ceil(value / candidate) <= 5);
+  return { max: Math.max(1, Math.ceil(value / step)) * step, step };
 }
 
 // One tooltip per chart; values lead, labels follow. Text goes in with textContent.
@@ -917,14 +917,13 @@ function drawSessionChart(container, sessions) {
   const margin = { top: 14, right: 10, bottom: 30, left: 36 };
   const plotWidth = width - margin.left - margin.right;
   const plotHeight = height - margin.top - margin.bottom;
-  const maxValue = niceMax(Math.max(1, ...sessions.map((session) => session.enrolled)));
+  const scale = niceScale(Math.max(1, ...sessions.map((session) => session.enrolled)));
+  const maxValue = scale.max;
   const band = plotWidth / sessions.length;
   const barWidth = Math.max(4, Math.min(24, band * 0.62));
   const y = (value) => margin.top + plotHeight - (value / maxValue) * plotHeight;
   const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Attendance by Saturday: present, late, and absent students" });
-  const ticks = 4;
-  for (let index = 0; index <= ticks; index++) {
-    const value = (maxValue / ticks) * index;
+  for (let value = 0; value <= maxValue; value += scale.step) {
     svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(value), y2: y(value), class: "chart-grid" }));
     const label = svgElement("text", { x: margin.left - 8, y: y(value) + 3, class: "chart-axis", "text-anchor": "end" });
     label.textContent = Math.round(value).toLocaleString("en-US");

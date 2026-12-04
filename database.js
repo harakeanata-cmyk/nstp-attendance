@@ -144,7 +144,7 @@ function createPostgresDatabase(settings) {
   return {
     kind: settings.kind,
     async executeMultiple(sql) {
-      await pool.query(sql);
+      await (activeTransaction.getStore() || pool).query(sql);
     },
     async transaction(callback) {
       if (activeTransaction.getStore()) return callback();

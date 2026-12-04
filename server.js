@@ -1996,7 +1996,7 @@ async function initialize() {
   }
   db = createDatabase(databaseSettings);
   if (db.kind === "postgres") {
-    await db.executeMultiple(postgresSchema);
+    await ensurePostgresSchema();
   } else {
     await db.executeMultiple("PRAGMA foreign_keys = ON");
     await db.executeMultiple(schema);
@@ -2019,6 +2019,28 @@ async function initialize() {
     );
   }
   await ensureDemoAccounts();
+}
+
+const postgresSchemaVersion = crypto.createHash("sha256").update(postgresSchema).digest("hex").slice(0, 16);
+
+// Every new Vercel instance starts here, and several often start together after a deploy. Skip the
+// table setup when the database already has this schema version, and otherwise let one instance at
+// a time apply it, so instances do not compete for table locks.
+async function ensurePostgresSchema() {
+  const marker = await db.prepare("SELECT to_regclass('public.app_schema') IS NOT NULL AS present").get();
+  if (marker.present && (await db.prepare("SELECT version FROM app_schema").get())?.version === postgresSchemaVersion) {
+    return;
+  }
+  await db.transaction(async () => {
+    await db.prepare("SELECT pg_advisory_xact_lock(482113)").get();
+    await db.executeMultiple(`
+      ${postgresSchema}
+      CREATE TABLE IF NOT EXISTS app_schema (version TEXT NOT NULL);
+      ALTER TABLE app_schema ENABLE ROW LEVEL SECURITY;
+      DELETE FROM app_schema;
+      INSERT INTO app_schema (version) VALUES ('${postgresSchemaVersion}');
+    `);
+  });
 }
 
 // Brings SQLite databases created by older versions of the app up to the current schema.

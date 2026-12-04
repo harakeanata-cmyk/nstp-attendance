@@ -1989,7 +1989,12 @@ function ready() {
 
 if (require.main === module) {
   ready().then(() => {
-    app.listen(port, () => {
+    app.listen(port, (error) => {
+      if (error) {
+        console.error(`Unable to listen on port ${port}:`, error.message);
+        process.exitCode = 1;
+        return;
+      }
       console.log(`NSTP Attendance running at http://localhost:${port} (${timeZone})`);
     });
   }).catch((error) => {

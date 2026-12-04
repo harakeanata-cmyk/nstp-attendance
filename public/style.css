@@ -527,3 +527,7 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* CWTS & LTS attendance sheet download */
+.program-filters .program-sheet-all { min-height: 34px; }
+.program-sheet-note { margin: 10px 0 0; font-size: 12px; }

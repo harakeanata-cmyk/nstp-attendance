@@ -1446,6 +1446,10 @@ async function renderRoster(main) {
         <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
           <label class="field" id="account-student-number-field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
         </div>
+        <div class="field-row" id="account-course-row">
+          <label class="field">Course (optional)<input name="course" maxlength="30" autocomplete="off" placeholder="e.g. BSN, BSCE"></label>
+          <label class="field">Year level (optional)<select name="yearLevel"><option value="">Not set</option>${[1, 2, 3, 4, 5, 6].map((year) => `<option value="${year}">Year ${year}</option>`).join("")}</select></label>
+        </div>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`
       : `<form id="user-form">
@@ -1464,6 +1468,10 @@ async function renderRoster(main) {
         <div class="field-row">
           <div class="field"><label for="account-program">Program</label><select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></div>
           <label class="field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
+        </div>
+        <div class="field-row">
+          <label class="field">Course (optional)<input name="course" maxlength="30" autocomplete="off" placeholder="e.g. BSN, BSCE"></label>
+          <label class="field">Year level (optional)<select name="yearLevel"><option value="">Not set</option>${[1, 2, 3, 4, 5, 6].map((year) => `<option value="${year}">Year ${year}</option>`).join("")}</select></label>
         </div>
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
@@ -1524,6 +1532,7 @@ async function renderRoster(main) {
       sectionSelect.required = role.value !== "admin";
       programField.classList.toggle("hidden", role.value !== "student");
       document.getElementById("account-student-number-field").classList.toggle("hidden", role.value !== "student");
+      document.getElementById("account-course-row").classList.toggle("hidden", role.value !== "student");
       createUserButton.textContent = role.value === "student" ? "Create student" : "Create account";
     };
     role.addEventListener("change", () => {
@@ -2283,38 +2292,293 @@ async function renderArchives(main) {
 
 // ---------- CWTS and LTS lists ----------
 
+// ---------- Student names on lists and sheets ----------
+
+const nameSuffixPattern = /^(jr\.?|sr\.?|ii|iii|iv|v|vi)$/i;
+
+// Uses the stored name parts; older accounts only have a full name, which is split as "First … Last [Suffix]".
+function nameParts(user) {
+  if (user.last_name) {
+    return { last: user.last_name, first: user.first_name || "", middle: user.middle_name || "", suffix: user.name_suffix || "", known: true };
+  }
+  const words = String(user.full_name || "").trim().split(/\s+/).filter(Boolean);
+  const suffix = words.length > 2 && nameSuffixPattern.test(words[words.length - 1]) ? words.pop() : "";
+  const last = words.length > 1 ? words.pop() : "";
+  return { last, first: words.join(" "), middle: "", suffix, known: false };
+}
+
+// "LAST, FIRST MIDDLE", with "-" when the student has no middle name, as on the printed attendance sheet.
+function sheetStudentName(user) {
+  const name = nameParts(user);
+  const last = [name.last, name.suffix].filter(Boolean).join(" ");
+  const rest = name.known ? `${name.first} ${name.middle || "-"}` : name.first;
+  return (last ? `${last}, ${rest}` : rest).replace(/\s+/g, " ").trim().toUpperCase();
+}
+
+// ---------- Excel (.xlsx) attendance sheets ----------
+
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Bytes(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// A plain (stored, uncompressed) ZIP file, which is all an .xlsx file needs.
+function zipFiles(files) {
+  const encoder = new TextEncoder();
+  const parts = [];
+  const directory = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = encoder.encode(file.name);
+    const data = encoder.encode(file.data);
+    const crc = crc32Bytes(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true);
+    local.setUint16(12, 0x21, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(local.buffer), name, data);
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, 0x02014b50, true);
+    entry.setUint16(4, 20, true);
+    entry.setUint16(6, 20, true);
+    entry.setUint16(8, 0x0800, true);
+    entry.setUint16(14, 0x21, true);
+    entry.setUint32(16, crc, true);
+    entry.setUint32(20, data.length, true);
+    entry.setUint32(24, data.length, true);
+    entry.setUint16(28, name.length, true);
+    entry.setUint32(42, offset, true);
+    directory.push(new Uint8Array(entry.buffer), name);
+    offset += 30 + name.length + data.length;
+  }
+  const directorySize = directory.reduce((total, part) => total + part.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, directorySize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...directory, new Uint8Array(end.buffer)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+function xmlText(value) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function columnLetter(index) {
+  let letters = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+  return letters;
+}
+
+// Cell styles in the workbook below: 1 heading (bold, centered), 2 heading (bold, left),
+// 3 date line (bold, larger), 4 number (right), 5 text (left). Every cell has thin borders.
+const sheetStyles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="3"><font><sz val="10"/><name val="Arial"/></font><font><b/><sz val="10"/><name val="Arial"/></font><font><b/><sz val="12"/><name val="Arial"/></font></fonts>
+<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="6">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+
+function worksheetXml(sheet) {
+  const rows = sheet.rows.map((row, rowIndex) => {
+    const cells = row.cells.map((cell, columnIndex) => {
+      const ref = `${columnLetter(columnIndex)}${rowIndex + 1}`;
+      const value = cell.value;
+      if (value === undefined || value === null || value === "") return `<c r="${ref}" s="${cell.style}"/>`;
+      if (typeof value === "number") return `<c r="${ref}" s="${cell.style}"><v>${value}</v></c>`;
+      return `<c r="${ref}" s="${cell.style}" t="inlineStr"><is><t xml:space="preserve">${xmlText(value)}</t></is></c>`;
+    }).join("");
+    return `<row r="${rowIndex + 1}" ht="${row.height}" customHeight="1">${cells}</row>`;
+  }).join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="15"/>
+<cols>${sheet.widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("")}</cols>
+<sheetData>${rows}</sheetData>
+<mergeCells count="${sheet.merges.length}">${sheet.merges.map((range) => `<mergeCell ref="${range}"/>`).join("")}</mergeCells>
+<printOptions horizontalCentered="1"/>
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
+<pageSetup orientation="portrait" fitToWidth="1" fitToHeight="0"/>
+</worksheet>`;
+}
+
+function buildWorkbook(sheets) {
+  const used = new Set();
+  const names = sheets.map((sheet) => {
+    const base = (sheet.name.replace(/[[\]:*?/\\']/g, " ").replace(/\s+/g, " ").trim() || "Sheet").slice(0, 31);
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base.slice(0, 31 - String(n).length - 1)} ${n}`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+  const files = [
+    { name: "[Content_Types].xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
+    { name: "_rels/.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: "xl/workbook.xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${names.map((name, index) => `<sheet name="${xmlText(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets><definedNames>${names.map((name, index) => `<definedName name="_xlnm.Print_Titles" localSheetId="${index}">'${xmlText(name)}'!$1:$2</definedName>`).join("")}</definedNames></workbook>` },
+    { name: "xl/_rels/workbook.xml.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: "xl/styles.xml", data: sheetStyles },
+    ...sheets.map((sheet, index) => ({ name: `xl/worksheets/sheet${index + 1}.xml`, data: worksheetXml(sheet) }))
+  ];
+  return zipFiles(files);
+}
+
+function sheetDateLabel(date) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" })
+    .format(new Date(`${date}T12:00:00Z`)).toUpperCase();
+}
+
+// One worksheet for a section, laid out like the printed NSTP attendance sheet.
+function attendanceSheet({ sectionName, facilitators, date, students, times }) {
+  const section = /section/i.test(sectionName) ? sectionName : `Section ${sectionName}`;
+  const title = `${section} FACILITATOR (${facilitators.length ? facilitators.join(" / ") : "NOT ASSIGNED"})`.toUpperCase();
+  const blank = (style) => ({ value: "", style });
+  const rows = [
+    { height: 18, cells: [blank(2), { value: title, style: 1 }, blank(1), blank(1), blank(1), { value: "TIME IN", style: 2 }, { value: "TIME OUT", style: 2 }] },
+    { height: 20, cells: [blank(5), { value: `${sheetDateLabel(date)} (Please indicate your time of arrival on the attendance sheet.)`, style: 3 }, blank(3), blank(3), blank(3), blank(3), blank(3)] },
+    ...students.map((student, index) => {
+      const time = times.get(student.id) || {};
+      return {
+        height: 25,
+        cells: [
+          { value: index + 1, style: 4 },
+          { value: sheetStudentName(student), style: 5 },
+          { value: student.course || "", style: 5 },
+          { value: student.year_level ? Number(student.year_level) : "", style: 4 },
+          { value: student.program || "CWTS", style: 5 },
+          { value: time.in || "", style: 5 },
+          { value: time.out || "", style: 5 }
+        ]
+      };
+    })
+  ];
+  return { name: section, widths: [5, 42, 14, 5, 10, 14, 14], merges: ["B1:E1", "B2:G2"], rows };
+}
+
+function downloadBlob(fileName, blob) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+// ---------- CWTS & LTS lists ----------
+
 async function renderPrograms(main) {
   const users = await request("/api/users");
   const admin = state.user.role === "admin";
-  const students = users.filter((user) => user.role === "student");
+  const students = users.filter((user) => user.role === "student")
+    .sort((a, b) => sheetStudentName(a).localeCompare(sheetStudentName(b)));
+  const facilitatorsBySection = new Map();
+  if (admin) {
+    users.filter((user) => user.role === "facilitator" && user.section_name).forEach((user) => {
+      facilitatorsBySection.set(user.section_name, [...(facilitatorsBySection.get(user.section_name) || []), user.full_name]);
+    });
+  } else if (state.user.sectionName) {
+    facilitatorsBySection.set(state.user.sectionName, [state.user.fullName]);
+  }
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const today = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
   main.innerHTML = `${heading("CWTS & LTS lists", admin ? "Students in each NSTP program across all sections." : `Students in each NSTP program in ${state.user.sectionName || "your section"}.`, "Programs")}
     <section class="panel"><div class="program-filters">
       ${admin ? `<label class="search-field" for="program-section">Section<select id="program-section"><option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select></label>` : ""}
-      <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>
-    </div></section>
+      <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
+      <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
+      <button class="btn btn-primary btn-small program-sheet-all" type="button" data-program-sheet="">Download attendance sheet</button>
+    </div>
+    <p class="subtle program-sheet-note">Sheets are Excel files laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, and program. TIME IN and TIME OUT are filled in from the app's records for the sheet date.</p></section>
     <div class="program-grid" id="program-lists"></div>`;
+  let filtered = [];
   const draw = () => {
     const section = document.getElementById("program-section")?.value || "";
     const query = document.getElementById("program-search").value.trim().toLowerCase();
-    const filtered = students.filter((student) => (!section || student.section_name === section) &&
-      (!query || `${student.full_name} ${student.username} ${student.student_number || ""}`.toLowerCase().includes(query)));
+    filtered = students.filter((student) => (!section || student.section_name === section) &&
+      (!query || `${student.full_name} ${sheetStudentName(student)} ${student.username} ${student.student_number || ""} ${student.course || ""}`.toLowerCase().includes(query)));
     document.getElementById("program-lists").innerHTML = ["CWTS", "LTS"].map((program) => {
       const list = filtered.filter((student) => (student.program || "CWTS") === program);
       return `<section class="panel"><div class="panel-head"><div><h2>${program}</h2><p>${program === "CWTS" ? "Civic Welfare Training Service" : "Literacy Training Service"} · ${list.length} student${list.length === 1 ? "" : "s"}</p></div>
-          <button class="btn btn-secondary btn-small" type="button" data-program-csv="${program}" ${list.length ? "" : "disabled"}>Download CSV</button></div>
-        ${list.length ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${list.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No ${program} students${query || section ? " match these filters" : " yet"}.</div>`}
+          <button class="btn btn-secondary btn-small" type="button" data-program-sheet="${program}" ${list.length ? "" : "disabled"}>Download sheet</button></div>
+        ${list.length ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${list.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No ${program} students${query || section ? " match these filters" : " yet"}.</div>`}
       </section>`;
     }).join("");
-    document.querySelectorAll("[data-program-csv]").forEach((button) => button.addEventListener("click", () => {
-      const program = button.dataset.programCsv;
-      const list = filtered.filter((student) => (student.program || "CWTS") === program);
-      downloadCsv(`${program.toLowerCase()}-students${section ? `-${section.replace(/[^a-z0-9]+/gi, "-")}` : ""}.csv`, [
-        ["#", "Name", "Email / username", "School ID", "Section", "Program"],
-        ...list.map((student, index) => [index + 1, student.full_name, student.username, student.student_number || "", student.section_name || "", program])
-      ]);
-    }));
+    main.querySelector(".program-sheet-all").disabled = !filtered.length;
   };
+  const downloadSheet = async (button) => {
+    if (!button || button.disabled) return;
+    const program = button.dataset.programSheet;
+    const date = document.getElementById("program-date").value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      showToast("Choose a sheet date first.", "bad");
+      return;
+    }
+    const list = filtered.filter((student) => !program || (student.program || "CWTS") === program);
+    if (!list.length) return;
+    const label = button.textContent;
+    button.disabled = true;
+    button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing…`;
+    try {
+      const attendance = await request(`/api/attendance?date=${encodeURIComponent(date)}`);
+      const times = new Map((attendance.students || [])
+        .filter((row) => row.attendance !== "voided")
+        .map((row) => [row.user_id, { in: row.check_in ? displayTime(row.check_in) : "", out: row.check_out ? displayTime(row.check_out) : "" }]));
+      const groups = new Map();
+      list.forEach((student) => {
+        const key = student.section_name || "No section";
+        groups.set(key, [...(groups.get(key) || []), student]);
+      });
+      const sheets = [...groups.keys()].sort((a, b) => a.localeCompare(b)).map((sectionName) => attendanceSheet({
+        sectionName, facilitators: facilitatorsBySection.get(sectionName) || [], date, students: groups.get(sectionName), times
+      }));
+      const section = document.getElementById("program-section")?.value || (admin ? "" : state.user.sectionName || "");
+      const parts = ["attendance-sheet", program ? program.toLowerCase() : "cwts-lts", section && section.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase(), date].filter(Boolean);
+      downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook(sheets));
+      showToast(`Attendance sheet ready: ${list.length} student${list.length === 1 ? "" : "s"} in ${sheets.length} section${sheets.length === 1 ? "" : "s"}.`);
+    } catch (error) {
+      showToast(errorText(error), "bad");
+    } finally {
+      button.textContent = label;
+      button.disabled = false;
+    }
+  };
+  main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
+  document.getElementById("program-lists").addEventListener("click", (event) => downloadSheet(event.target.closest("[data-program-sheet]")));
   document.getElementById("program-search").addEventListener("input", draw);
   document.getElementById("program-section")?.addEventListener("change", draw);
   draw();
@@ -2371,7 +2635,15 @@ async function renderAudit(main) {
 function userFormFields(user, sections) {
   const self = user.id === state.user.id;
   const sectionOptions = `<option value="">No section</option>${sections.map((section) => `<option value="${section.id}" ${section.id === user.section_id ? "selected" : ""}>${escapeHtml(section.name)}</option>`).join("")}`;
-  return `<div class="field"><label for="edit-user-name">Full name</label><input id="edit-user-name" name="fullName" required minlength="2" maxlength="100" value="${escapeHtml(user.full_name)}"></div>
+  const name = nameParts(user);
+  return `<div class="field-row">
+      <label class="field">Last name<input name="lastName" required maxlength="80" value="${escapeHtml(name.last)}"></label>
+      <label class="field">First name<input name="firstName" required maxlength="80" value="${escapeHtml(name.first)}"></label>
+    </div>
+    <div class="field-row">
+      <label class="field">Middle name (optional)<input name="middleName" maxlength="80" value="${escapeHtml(name.middle)}"></label>
+      <label class="field">Suffix (optional)<input name="suffix" maxlength="20" value="${escapeHtml(name.suffix)}"></label>
+    </div>
     <div class="field"><label for="edit-user-email">Institutional email / username</label><input id="edit-user-email" name="email" required maxlength="254" value="${escapeHtml(user.username)}"></div>
     <div class="field-row">
       <label class="field">Role<select name="role" data-edit-role ${self ? "disabled" : ""}>${["student", "facilitator", "admin"].map((role) => `<option value="${role}" ${role === user.role ? "selected" : ""}>${role[0].toUpperCase()}${role.slice(1)}</option>`).join("")}</select></label>
@@ -2380,6 +2652,10 @@ function userFormFields(user, sections) {
     <div class="field-row">
       <label class="field" data-edit-section>Section<select name="sectionId">${sectionOptions}</select></label>
       <label class="field" data-edit-student-only>School ID number (optional)<input name="studentNumber" maxlength="30" value="${escapeHtml(user.student_number || "")}"></label>
+    </div>
+    <div class="field-row" data-edit-student-only>
+      <label class="field">Course (optional)<input name="course" maxlength="30" placeholder="e.g. BSN" value="${escapeHtml(user.course || "")}"></label>
+      <label class="field">Year level (optional)<select name="yearLevel"><option value="">Not set</option>${[1, 2, 3, 4, 5, 6].map((year) => `<option value="${year}" ${String(year) === String(user.year_level ?? "") ? "selected" : ""}>Year ${year}</option>`).join("")}</select></label>
     </div>
     ${self ? `<p class="subtle">You cannot change your own role.</p>` : ""}`;
 }
@@ -2405,7 +2681,7 @@ function bindUserManagement(main, users, sections, rerender) {
       async onSubmit(values) {
         if (!("role" in values)) values.role = user.role;
         await request(`/api/users/${encodeURIComponent(user.id)}`, { method: "PATCH", body: values });
-        showToast(`Saved ${values.fullName.trim()}.`);
+        showToast(`Saved ${values.firstName.trim()} ${values.lastName.trim()}.`);
         await rerender();
       }
     });
@@ -2577,6 +2853,8 @@ const importColumnNames = {
   program: ["program", "nstpprogram", "component", "nstpcomponent", "programcomponent"],
   section: ["section", "sectionname", "class", "block"],
   studentNumber: ["schoolid", "schoolidnumber", "studentnumber", "studentid", "studentidnumber", "idnumber", "idno", "id"],
+  course: ["course", "degree", "degreeprogram", "courseprogram", "coursecode"],
+  yearLevel: ["year", "yearlevel", "yr", "yrlevel", "level", "yearlvl"],
   password: ["password", "initialpassword", "temporarypassword"]
 };
 
@@ -2623,6 +2901,8 @@ function studentRowsFromTable(table) {
       program: value(row, "program"),
       section: value(row, "section"),
       studentNumber: value(row, "studentNumber"),
+      course: value(row, "course"),
+      yearLevel: value(row, "yearLevel"),
       password: value(row, "password")
     });
   });
@@ -2643,7 +2923,7 @@ function openStudentImport(sections, onDone) {
   root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
     <details class="import-help"><summary>Which columns does the file need?</summary>
-      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Password.</p>
+      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Course (e.g. BSN), Year (1–6), Password.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
     </details>
@@ -2678,9 +2958,9 @@ function openStudentImport(sections, onDone) {
     if (event.target === root || event.target.closest("[data-close-import]")) close();
   });
   root.querySelector("[data-import-template]").addEventListener("click", () => downloadCsv("student-import-template.csv", [
-    ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Section", "School ID", "Password"],
-    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", sections[0]?.name || "Section A", "2023660", ""],
-    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", sections[0]?.name || "Section A", "2023661", ""]
+    ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Section", "School ID", "Course", "Year", "Password"],
+    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", sections[0]?.name || "Section A", "2023660", "BSN", "1", ""],
+    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", sections[0]?.name || "Section A", "2023661", "BSCE", "1", ""]
   ]));
   const options = () => ({
     defaultSection: root.querySelector("[data-import-section]").value,
@@ -2692,8 +2972,8 @@ function openStudentImport(sections, onDone) {
     const [label, tone] = labels[item.status] || [item.status, ""];
     return `<span class="badge ${tone}">${label}</span>${item.newSection && item.status !== "error" ? ` <span class="badge late">New section</span>` : ""}`;
   };
-  const resultTable = (results, showPasswords) => `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Program</th><th>Section</th><th>School ID</th><th>Status</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${results.map((item) => `<tr>
-      <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml(item.program || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td>
+  const resultTable = (results, showPasswords) => `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Program</th><th>Section</th><th>School ID</th><th>Course / year</th><th>Status</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${results.map((item) => `<tr>
+      <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml(item.program || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td><td>${escapeHtml([item.course, item.yearLevel ? `Year ${item.yearLevel}` : ""].filter(Boolean).join(" · ") || "—")}</td>
       <td>${statusBadge(item)}${item.message ? `<div class="small-note">${escapeHtml(item.message)}</div>` : ""}</td>
       ${showPasswords ? `<td class="file-name">${item.generatedPassword ? `<code>${escapeHtml(item.generatedPassword)}</code>` : item.status === "created" ? "From file" : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   const runPreview = async () => {

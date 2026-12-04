@@ -13,7 +13,13 @@ The database is created at `data/attendance.sqlite`. Back up this file regularly
 
 ## Deploy on Vercel
 
-Vercel has no permanent disk and runs several copies of the app at once, so the deployment needs a shared [Turso](https://turso.tech) database. In the Vercel project, add Turso from **Storage**, and make sure the project has `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` environment variables, then redeploy. When the Turso database is empty, the app creates the demo accounts so the sign-in page works right away. Without these variables, a Vercel deployment falls back to a temporary database that is wiped when Vercel restarts the app and is not shared between copies, so sign-ins fail. Vercel limits request bodies to 4.5 MB, so larger attachments cannot be uploaded there.
+Vercel has no permanent disk and runs several copies of the app at once, so the deployment needs a shared database. The app chooses one from the environment variables:
+
+1. **Supabase (PostgreSQL)** when a `postgres://` connection string is set: `DATABASE_URL`, or the `POSTGRES_URL` that Vercel's Supabase integration adds (a custom prefix such as `STORAGE_POSTGRES_URL` also works). Use Supabase's pooled connection string (port 6543) on Vercel.
+2. **[Turso](https://turso.tech)** when a `libsql://` address is set: `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`, or the prefixed names Vercel's Turso integration adds (such as `STORAGE_URL` and `STORAGE_AUTH_TOKEN`).
+3. Otherwise the local SQLite file in `DATA_DIR`.
+
+The app creates its tables on first start. In Supabase it also turns on row level security for them, which blocks Supabase's public web API from reading the tables; the app's own connection is not affected. When the shared database is empty on Vercel, the app creates the demo accounts so the sign-in page works right away. After adding or changing database variables, redeploy. Without a shared database, a Vercel deployment falls back to a temporary database that is wiped when Vercel restarts the app and is not shared between copies, so sign-ins fail and the sign-in page shows a warning. Vercel limits request bodies to 4.5 MB, so larger attachments cannot be uploaded there.
 
 Student account setup links are emailed only after SMTP delivery is configured with `SMTP_HOST`, `MAIL_FROM`, and optionally `SMTP_PORT`, `SMTP_SECURE=true`, `SMTP_USER`, and `SMTP_PASS`. Set `APP_BASE_URL` to the public HTTPS address of the app so emailed links point to the right host. The app never emails passwords; student accounts must already be on the roster, and students verify their institutional email with a single-use link that expires after 30 minutes.
 

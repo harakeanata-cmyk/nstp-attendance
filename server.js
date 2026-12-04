@@ -1,13 +1,12 @@
-const { AsyncLocalStorage } = require("node:async_hooks");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createClient } = require("@libsql/client");
 const express = require("express");
 const multer = require("multer");
 const nodemailer = require("nodemailer");
 const QRCode = require("qrcode");
 const bwipjs = require("bwip-js");
+const { createDatabase, findDatabaseSettings } = require("./database");
 const { calculateStanding, checkInStatus, isWithinTimeWindow, saturdayCount } = require("./attendance-policy");
 
 const demoAccounts = {
@@ -34,87 +33,11 @@ fs.mkdirSync(dataDirectory, { recursive: true });
 const databasePath = path.join(dataDirectory, "attendance.sqlite");
 const uploadDirectory = path.join(dataDirectory, "uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
-// Turso (libSQL) settings, as on Vercel, so every server instance shares one database. Vercel's Turso
-// integration can add a custom prefix to the variable names, e.g. STORAGE_TURSO_DATABASE_URL.
-// The prefix is chosen in Vercel (default STORAGE), so also accept any *_URL variable holding a
-// libsql:// address, with its token in the matching *_AUTH_TOKEN or *_TOKEN variable.
-function findSharedDatabaseSettings(env = process.env) {
-  const isLibsqlUrl = (key) => /^(libsql|https?|wss?):\/\//.test(env[key] || "");
-  const keys = Object.keys(env).sort();
-  const urlKey = (env.TURSO_DATABASE_URL && "TURSO_DATABASE_URL") ||
-    keys.find((key) => key.endsWith("_TURSO_DATABASE_URL") && env[key]) ||
-    (env.LIBSQL_URL && "LIBSQL_URL") ||
-    keys.find((key) => key.endsWith("_URL") && (env[key] || "").startsWith("libsql://"));
-  if (!urlKey || !isLibsqlUrl(urlKey)) return null;
-  const stem = urlKey.replace(/(TURSO_DATABASE_URL|DATABASE_URL|URL)$/, "");
-  const tokenKey = [
-    `${stem}TURSO_AUTH_TOKEN`, `${stem}AUTH_TOKEN`, `${stem}TOKEN`, `${stem}DATABASE_AUTH_TOKEN`,
-    "TURSO_AUTH_TOKEN", "LIBSQL_AUTH_TOKEN"
-  ].find((key) => env[key]);
-  return { url: env[urlKey], authToken: tokenKey ? env[tokenKey] : undefined, source: urlKey };
-}
-
-const sharedDatabase = findSharedDatabaseSettings();
-// Without a shared database, each Vercel instance has its own temporary copy: sign-ins and changes
-// made on one instance are unknown to the others.
-const temporaryStorage = Boolean(process.env.VERCEL) && !sharedDatabase;
-const databaseUrl = sharedDatabase?.url || `file:${databasePath.replace(/\\/g, "/")}`;
-let client;
-const activeTransaction = new AsyncLocalStorage();
-
-function plainRow(row, columns) {
-  return Object.fromEntries(columns.map((column, index) => {
-    const value = row[index];
-    return [column, value instanceof ArrayBuffer ? Buffer.from(value) : value];
-  }));
-}
-
-async function execute(sql, parameters) {
-  const executor = activeTransaction.getStore() || client;
-  try {
-    return await executor.execute({
-      sql,
-      args: parameters.map((value) => value === undefined ? null : value)
-    });
-  } catch (error) {
-    // Route handlers check SQLite's extended code, such as SQLITE_CONSTRAINT_UNIQUE.
-    if (error?.extendedCode) error.code = error.extendedCode;
-    throw error;
-  }
-}
-
-const db = {
-  async transaction(callback) {
-    if (activeTransaction.getStore()) return callback();
-    const transaction = await client.transaction("write");
-    try {
-      const result = await activeTransaction.run(transaction, callback);
-      await transaction.commit();
-      return result;
-    } catch (error) {
-      if (!transaction.closed) await transaction.rollback();
-      throw error;
-    } finally {
-      transaction.close();
-    }
-  },
-  prepare(sql) {
-    return {
-      async get(...parameters) {
-        const result = await execute(sql, parameters);
-        return result.rows.length ? plainRow(result.rows[0], result.columns) : undefined;
-      },
-      async all(...parameters) {
-        const result = await execute(sql, parameters);
-        return result.rows.map((row) => plainRow(row, result.columns));
-      },
-      async run(...parameters) {
-        const result = await execute(sql, parameters);
-        return { changes: result.rowsAffected, lastInsertRowid: Number(result.lastInsertRowid ?? 0) };
-      }
-    };
-  }
-};
+const databaseSettings = findDatabaseSettings(process.env, databasePath);
+// Without a shared database (Supabase or Turso), each Vercel instance has its own temporary copy:
+// sign-ins and changes made on one instance are unknown to the others.
+const temporaryStorage = Boolean(process.env.VERCEL) && databaseSettings.kind === "sqlite";
+let db;
 
 async function tableColumnNames(table) {
   return new Set((await db.prepare(`PRAGMA table_info(${table})`).all()).map((column) => column.name));
@@ -244,6 +167,145 @@ const schema = `
     granted_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     granted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE INDEX IF NOT EXISTS users_username_lower ON users (LOWER(username));
+`;
+
+// The same tables for PostgreSQL (Supabase). Timestamps stay text in the format SQLite uses
+// ("YYYY-MM-DD HH:MM:SS", UTC) so the rest of the app works the same on both databases.
+const postgresTimestamp = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
+const postgresTables = [
+  "sections", "users", "attendance", "attendance_void_requests", "session_schedules", "assignments",
+  "submissions", "stored_files", "assignment_files", "submission_history", "submission_files",
+  "excuse_requests", "excuse_files", "account_setup_tokens", "sessions", "scanner_permissions"
+];
+const postgresSchema = `
+  CREATE TABLE IF NOT EXISTS sections (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'facilitator', 'student')),
+    program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS')),
+    section_id INTEGER REFERENCES sections(id),
+    qr_token TEXT UNIQUE,
+    created_at TEXT NOT NULL DEFAULT ${postgresTimestamp}
+  );
+  CREATE INDEX IF NOT EXISTS users_username_lower ON users (LOWER(username));
+  CREATE TABLE IF NOT EXISTS attendance (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_date TEXT NOT NULL,
+    semester INTEGER NOT NULL DEFAULT 1 CHECK (semester IN (1, 2)),
+    check_in TEXT,
+    check_out TEXT,
+    status TEXT NOT NULL CHECK (status IN ('present', 'late')),
+    voided_at TEXT,
+    voided_by_user_id INTEGER REFERENCES users(id),
+    UNIQUE(user_id, session_date)
+  );
+  CREATE TABLE IF NOT EXISTS attendance_void_requests (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    attendance_id INTEGER NOT NULL REFERENCES attendance(id) ON DELETE CASCADE,
+    requested_by_user_id INTEGER NOT NULL REFERENCES users(id),
+    requested_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    reviewed_by_user_id INTEGER REFERENCES users(id),
+    reviewed_at TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS one_pending_void_request_per_attendance
+    ON attendance_void_requests(attendance_id) WHERE status = 'pending';
+  CREATE TABLE IF NOT EXISTS session_schedules (
+    session_date TEXT NOT NULL,
+    program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS')),
+    check_in_start TEXT NOT NULL,
+    on_time_until TEXT NOT NULL,
+    check_out_start TEXT NOT NULL,
+    check_out_end TEXT NOT NULL,
+    PRIMARY KEY (session_date, program)
+  );
+  CREATE TABLE IF NOT EXISTS assignments (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    open_date TEXT,
+    due_date TEXT,
+    section_id INTEGER REFERENCES sections(id),
+    created_at TEXT NOT NULL DEFAULT ${postgresTimestamp}
+  );
+  CREATE TABLE IF NOT EXISTS submissions (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    submitted_at TEXT NOT NULL DEFAULT ${postgresTimestamp},
+    UNIQUE(assignment_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS stored_files (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_name TEXT NOT NULL,
+    storage_name TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    content BYTEA
+  );
+  CREATE TABLE IF NOT EXISTS assignment_files (
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (assignment_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS submission_history (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    submitted_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS submission_files (
+    submission_id INTEGER NOT NULL REFERENCES submission_history(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (submission_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS excuse_requests (
+    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_date TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    reviewed_by_user_id INTEGER REFERENCES users(id),
+    reviewed_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS excuse_files (
+    excuse_id INTEGER NOT NULL REFERENCES excuse_requests(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (excuse_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS account_setup_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf_token TEXT NOT NULL,
+    expires_at BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS scanner_permissions (
+    section_id INTEGER PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
+    student_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    granted_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    granted_at TEXT NOT NULL DEFAULT ${postgresTimestamp}
+  );
+  -- Supabase also serves the public schema through its web API. Row level security with no policies
+  -- blocks that API; the app's own connection owns the tables and is not affected.
+  ${postgresTables.map((table) => `ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`).join("\n  ")}
 `;
 
 app.disable("x-powered-by");
@@ -341,6 +403,7 @@ async function saveUploadedFiles(files, ownerUserId) {
     const result = await db.prepare(`
       INSERT INTO stored_files (owner_user_id, original_name, storage_name, mime_type, size_bytes, created_at, content)
       VALUES (?, ?, ?, ?, ?, ?, ?)
+      RETURNING id
     `).run(
       ownerUserId,
       cleanUploadedFileName(file.originalname),
@@ -502,7 +565,7 @@ app.post("/api/setup", async (req, res) => {
   }
   try {
     const result = await db.prepare(
-      "INSERT INTO users (username, full_name, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)"
+      "INSERT INTO users (username, full_name, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?) RETURNING id"
     ).run(normalizeInstitutionalEmail(email), fullName.trim(), hashPassword(password), databaseTimestamp());
     await ensureDemoAccounts();
     await createSession(req, res, Number(result.lastInsertRowid));
@@ -516,7 +579,7 @@ app.post("/api/setup", async (req, res) => {
 app.post("/api/login", async (req, res) => {
   const { username, password } = req.body || {};
   const user = typeof username === "string"
-    ? await db.prepare("SELECT id, password_hash FROM users WHERE username = ? COLLATE NOCASE").get(username.trim())
+    ? await db.prepare("SELECT id, password_hash FROM users WHERE LOWER(username) = LOWER(?)").get(username.trim())
     : null;
   if (!user || typeof password !== "string" || !verifyPassword(password, user.password_hash)) {
     return res.status(401).json({ error: "Incorrect username or password." });
@@ -538,7 +601,7 @@ app.post("/api/signup", asyncRoute(async (req, res) => {
   }
   const user = await db.prepare(`
     SELECT id, full_name FROM users
-    WHERE username = ? COLLATE NOCASE AND role = 'student' AND full_name = ? COLLATE NOCASE
+    WHERE LOWER(username) = LOWER(?) AND role = 'student' AND LOWER(full_name) = LOWER(?)
   `).get(email, fullName);
   if (user) {
     const token = crypto.randomBytes(32).toString("base64url");
@@ -586,7 +649,7 @@ app.post("/api/demo-login", async (req, res) => {
   if (!isDemoLoginEnabled() || !account) {
     return res.status(404).json({ error: "Demo sign-in is unavailable." });
   }
-  const user = await db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+  const user = await db.prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND role = ?")
     .get(account.username, account.role);
   if (!user) return res.status(404).json({ error: "That demo account is not set up." });
   await createSession(req, res, user.id);
@@ -610,7 +673,7 @@ async function getDemoAccountsAvailable() {
   }
   const available = {};
   for (const [label, account] of Object.entries(demoAccounts)) {
-    const user = await db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+    const user = await db.prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND role = ?")
       .get(account.username, account.role);
     available[label] = Boolean(user);
   }
@@ -626,25 +689,26 @@ async function ensureDemoAccounts() {
   let sectionNeeded = false;
   for (const role of ["student", "facilitator"]) {
     const account = demoAccounts[role];
-    if (!await db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND role = ?")
+    if (!await db.prepare("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) AND role = ?")
       .get(account.username, account.role)) {
       sectionNeeded = true;
     }
   }
   let sectionId = null;
   if (sectionNeeded) {
-    await db.prepare("INSERT OR IGNORE INTO sections (name) VALUES (?)").run("Demo Section");
+    await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run("Demo Section");
     sectionId = (await db.prepare("SELECT id FROM sections WHERE name = ?").get("Demo Section")).id;
   }
 
   for (const [label, account] of Object.entries(demoAccounts)) {
-    if (await db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE")
+    if (await db.prepare("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)")
       .get(account.username)) continue;
     const role = account.role;
     // OR IGNORE: several Vercel instances can start at once against the same shared database.
     await db.prepare(`
-      INSERT OR IGNORE INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
+      INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
       VALUES (?, ?, ?, ?, 'CWTS', ?, ?, ?)
+      ON CONFLICT DO NOTHING
     `).run(
       account.username,
       `Demo ${label[0].toUpperCase()}${label.slice(1)}`,
@@ -721,7 +785,7 @@ app.get("/api/scanner-permissions", requireAuth, async (req, res) => {
   const students = await db.prepare(`
     SELECT id, full_name, username FROM users
     WHERE role = 'student' AND section_id = ?
-    ORDER BY full_name COLLATE NOCASE
+    ORDER BY LOWER(full_name)
   `).all(req.user.sectionId);
   const permission = await db.prepare(`
     SELECT scanner_permissions.student_user_id, users.full_name, users.username,
@@ -772,7 +836,7 @@ app.get("/api/sections", requireAuth, async (req, res) => {
   res.json(await db.prepare(`
     SELECT sections.id, sections.name, COUNT(users.id) AS student_count
     FROM sections LEFT JOIN users ON users.section_id = sections.id AND users.role = 'student'
-    GROUP BY sections.id ORDER BY sections.name COLLATE NOCASE
+    GROUP BY sections.id ORDER BY LOWER(sections.name)
   `).all());
 });
 
@@ -786,7 +850,7 @@ app.get("/api/unassigned-students", requireAuth, async (req, res) => {
   const students = await db.prepare(`
     SELECT id, username, full_name, created_at FROM users
     WHERE role = 'student' AND section_id IS NULL
-    ORDER BY created_at, full_name COLLATE NOCASE
+    ORDER BY created_at, LOWER(full_name)
   `).all();
   res.json({ students });
 });
@@ -814,7 +878,7 @@ app.post("/api/sections", requireAdmin, async (req, res) => {
   const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
   if (name.length < 1 || name.length > 80) return res.status(400).json({ error: "Section name must be 1–80 characters." });
   try {
-    const result = await db.prepare("INSERT INTO sections (name) VALUES (?)").run(name);
+    const result = await db.prepare("INSERT INTO sections (name) VALUES (?) RETURNING id").run(name);
     res.status(201).json({ id: Number(result.lastInsertRowid), name });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That section already exists." });
@@ -842,7 +906,7 @@ app.get("/api/users", requireAuth, async (req, res) => {
     FROM users LEFT JOIN sections ON sections.id = users.section_id
     LEFT JOIN scanner_permissions ON scanner_permissions.student_user_id = users.id
     WHERE ${filter}
-    ORDER BY users.full_name COLLATE NOCASE
+    ORDER BY LOWER(users.full_name)
   `).all(...parameters);
   res.json(users.map(({ qr_token, ...user }) => ({
     ...user,
@@ -918,7 +982,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
     }
   }
   const username = normalizeInstitutionalEmail(email);
-  if (await db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username)) {
+  if (await db.prepare("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)").get(username)) {
     return res.status(409).json({ error: "That institutional email is already in use." });
   }
   const qrToken = role === "student" ? crypto.randomBytes(24).toString("base64url") : null;
@@ -926,6 +990,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
     const result = await db.prepare(`
       INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      RETURNING id
     `).run(username, fullName.trim(), hashPassword(password), role, role === "student" ? program : "CWTS", numericSectionId, qrToken, databaseTimestamp());
     res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role, ...(role === "student" ? { program } : {}) });
   } catch (error) {
@@ -1070,7 +1135,7 @@ app.get("/api/attendance", requireAuth, async (req, res) => {
         ORDER BY id DESC LIMIT 1
       )
     WHERE users.role = 'student' AND ${visibilityFilter}
-    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
+    ORDER BY LOWER(sections.name), LOWER(users.full_name)
   `).all(requestedDate, ...visibilityParameters);
   const currentSession = sessionDateAndClock();
   const today = currentSession.date;
@@ -1098,7 +1163,7 @@ app.get("/api/attendance", requireAuth, async (req, res) => {
       LEFT JOIN sections ON sections.id = users.section_id
       WHERE requests.status = 'pending' AND attendance.voided_at IS NULL
         AND ${voidRequestScope}
-      ORDER BY requests.requested_at, users.full_name COLLATE NOCASE
+      ORDER BY requests.requested_at, LOWER(users.full_name)
     `).all(...voidRequestParameters)
     : [];
   const sectionAttendance = req.user.role === "student" && await hasScannerPermission(req.user.id, req.user.sectionId)
@@ -1117,7 +1182,7 @@ app.get("/api/attendance", requireAuth, async (req, res) => {
       WHERE attendance.session_date = ? AND attendance.voided_at IS NULL
         AND attendance.status IN ('present', 'late')
         AND users.role = 'student' AND users.section_id = ?
-      ORDER BY users.full_name COLLATE NOCASE
+      ORDER BY LOWER(users.full_name)
     `).all(requestedDate, req.user.sectionId)).map((row) => ({ ...row, attendance: row.status, can_void: false }))
     : [];
   const pastRecords = await db.prepare(`
@@ -1198,7 +1263,7 @@ app.get("/api/attendance/semester", requireAuth, async (req, res) => {
            sections.name AS section_name, users.created_at
     FROM users LEFT JOIN sections ON sections.id = users.section_id
     WHERE users.role = 'student' AND ${visibilityFilter}
-    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE
+    ORDER BY LOWER(sections.name), LOWER(users.full_name)
   `).all(...visibilityParameters);
   const records = (await db.prepare(`
     SELECT attendance.user_id, attendance.session_date, attendance.status, users.section_id
@@ -1357,6 +1422,7 @@ app.post("/api/attendance/:studentId/void-request", requireAuth, async (req, res
     const result = await db.prepare(`
       INSERT INTO attendance_void_requests (attendance_id, requested_by_user_id, requested_at, status)
       VALUES (?, ?, ?, 'pending')
+      RETURNING id
     `).run(attendance.id, req.user.id, databaseTimestamp());
     res.status(201).json({ id: Number(result.lastInsertRowid), status: "pending" });
   } catch (error) {
@@ -1555,7 +1621,7 @@ app.get("/api/assignments", requireAuth, async (req, res) => {
              COUNT(submissions.id) AS submission_count
       FROM assignments LEFT JOIN sections ON sections.id = assignments.section_id
       LEFT JOIN submissions ON submissions.assignment_id = assignments.id
-      GROUP BY assignments.id ORDER BY assignments.created_at DESC
+      GROUP BY assignments.id, sections.name ORDER BY assignments.created_at DESC
     `).all()
   } else if (req.user.role === "facilitator") {
     const sectionId = req.user.sectionId || -1;
@@ -1568,13 +1634,13 @@ app.get("/api/assignments", requireAuth, async (req, res) => {
       LEFT JOIN submissions ON submissions.assignment_id = assignments.id
       LEFT JOIN users ON users.id = submissions.user_id AND users.section_id = ?
       WHERE assignments.section_id IS NULL OR assignments.section_id = ?
-      GROUP BY assignments.id ORDER BY assignments.created_at DESC
+      GROUP BY assignments.id, sections.name ORDER BY assignments.created_at DESC
     `).all(sectionId, sectionId)
   } else {
     const sectionId = req.user.sectionId || -1;
     rows = await db.prepare(`
       SELECT assignments.id, assignments.title, assignments.instructions, assignments.open_date,
-             assignments.due_date, assignments.section_id IS NOT NULL AS is_activity,
+             assignments.due_date, CASE WHEN assignments.section_id IS NULL THEN 0 ELSE 1 END AS is_activity,
              submissions.content AS submission, submissions.submitted_at,
              latest_submission.id AS submission_id
       FROM assignments LEFT JOIN submissions
@@ -1627,6 +1693,7 @@ app.post("/api/assignments", requireAuth, upload.array("files", 3), async (req, 
   const result = await db.prepare(`
     INSERT INTO assignments (title, instructions, open_date, due_date, section_id, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
+    RETURNING id
   `).run(
     title.trim(),
     instructions.trim(),
@@ -1674,6 +1741,7 @@ app.post("/api/assignments/:id/submissions", upload.array("files", 3), async (re
   const history = await db.prepare(`
     INSERT INTO submission_history (assignment_id, user_id, content, submitted_at)
     VALUES (?, ?, ?, ?)
+    RETURNING id
   `).run(assignmentId, req.user.id, content, submittedAt);
   await db.prepare(`
     INSERT INTO submissions (assignment_id, user_id, content, submitted_at) VALUES (?, ?, ?, ?)
@@ -1714,7 +1782,7 @@ app.get("/api/assignments/:id/submissions", requireAuth, async (req, res) => {
     FROM submission_history JOIN users ON users.id = submission_history.user_id
     LEFT JOIN sections ON sections.id = users.section_id
     WHERE submission_history.assignment_id = ? ${sectionFilter}
-    ORDER BY sections.name COLLATE NOCASE, users.full_name COLLATE NOCASE, submission_history.submitted_at
+    ORDER BY LOWER(sections.name), LOWER(users.full_name), submission_history.submitted_at
   `).all(...parameters);
   res.json(await Promise.all(rows.map(async (item) => ({
     ...item,
@@ -1856,6 +1924,7 @@ app.post("/api/excuses", upload.array("files", 3), async (req, res) => {
   const result = await db.prepare(`
     INSERT INTO excuse_requests (user_id, session_date, reason, status, created_at)
     VALUES (?, ?, ?, 'pending', ?)
+    RETURNING id
   `).run(req.user.id, sessionDate, reason, databaseTimestamp());
   const fileIds = await saveUploadedFiles(req.files, req.user.id);
   await linkUploadedFiles(
@@ -1921,30 +1990,57 @@ app.use((error, req, res, next) => {
 
 async function initialize() {
   if (temporaryStorage) {
-    console.error("No shared database is configured (TURSO_DATABASE_URL), so sign-ins will not persist across Vercel instances.");
+    console.error("No shared database is configured (Supabase DATABASE_URL or Turso), so sign-ins will not persist across Vercel instances.");
   } else {
-    console.log(`Database: ${sharedDatabase ? `Turso (${sharedDatabase.source})` : databasePath}`);
+    console.log(`Database: ${databaseSettings.kind} (${databaseSettings.source})`);
   }
-  client = createClient({ url: databaseUrl, authToken: sharedDatabase?.authToken });
-  await client.execute("PRAGMA foreign_keys = ON");
-  await client.executeMultiple(schema);
+  db = createDatabase(databaseSettings);
+  if (db.kind === "postgres") {
+    await db.executeMultiple(postgresSchema);
+  } else {
+    await db.executeMultiple("PRAGMA foreign_keys = ON");
+    await db.executeMultiple(schema);
+    await upgradeSqliteSchema();
+  }
+  await db.executeMultiple(`
+    INSERT INTO submission_history (assignment_id, user_id, content, submitted_at)
+    SELECT submissions.assignment_id, submissions.user_id, submissions.content, submissions.submitted_at
+    FROM submissions
+    WHERE NOT EXISTS (
+      SELECT 1 FROM submission_history
+      WHERE submission_history.assignment_id = submissions.assignment_id
+        AND submission_history.user_id = submissions.user_id
+    )
+  `);
+  for (const student of await db.prepare("SELECT id FROM users WHERE role = 'student' AND (qr_token IS NULL OR qr_token = '')").all()) {
+    await db.prepare("UPDATE users SET qr_token = ? WHERE id = ?").run(
+      crypto.randomBytes(24).toString("base64url"),
+      student.id
+    );
+  }
+  await ensureDemoAccounts();
+}
+
+// Brings SQLite databases created by older versions of the app up to the current schema.
+// PostgreSQL databases are always created from the current schema.
+async function upgradeSqliteSchema() {
   const userColumns = await tableColumnNames("users");
   if (!userColumns.has("program")) {
-    await client.executeMultiple("ALTER TABLE users ADD COLUMN program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS'))");
+    await db.executeMultiple("ALTER TABLE users ADD COLUMN program TEXT NOT NULL DEFAULT 'CWTS' CHECK (program IN ('CWTS', 'LTS'))");
   }
   if (!(await tableColumnNames("stored_files")).has("content")) {
-    await client.executeMultiple("ALTER TABLE stored_files ADD COLUMN content BLOB");
+    await db.executeMultiple("ALTER TABLE stored_files ADD COLUMN content BLOB");
   }
   const assignmentColumns = await tableColumnNames("assignments");
   if (!assignmentColumns.has("open_date")) {
-    await client.executeMultiple("ALTER TABLE assignments ADD COLUMN open_date TEXT");
+    await db.executeMultiple("ALTER TABLE assignments ADD COLUMN open_date TEXT");
   }
   if (!assignmentColumns.has("section_id")) {
-    await client.executeMultiple("ALTER TABLE assignments ADD COLUMN section_id INTEGER REFERENCES sections(id)");
+    await db.executeMultiple("ALTER TABLE assignments ADD COLUMN section_id INTEGER REFERENCES sections(id)");
   }
   const scheduleColumns = await tableColumnNames("session_schedules");
   if (!scheduleColumns.has("program")) {
-    await client.executeMultiple(`
+    await db.executeMultiple(`
       ALTER TABLE session_schedules RENAME TO session_schedules_legacy;
       CREATE TABLE session_schedules (
         session_date TEXT NOT NULL,
@@ -1966,31 +2062,15 @@ async function initialize() {
       DROP TABLE session_schedules_legacy;
     `);
   }
-  await client.executeMultiple(`
-    INSERT INTO submission_history (assignment_id, user_id, content, submitted_at)
-    SELECT submissions.assignment_id, submissions.user_id, submissions.content, submissions.submitted_at
-    FROM submissions
-    WHERE NOT EXISTS (
-      SELECT 1 FROM submission_history
-      WHERE submission_history.assignment_id = submissions.assignment_id
-        AND submission_history.user_id = submissions.user_id
-    )
-  `);
   if (!userColumns.has("qr_token")) {
-    await client.executeMultiple("ALTER TABLE users ADD COLUMN qr_token TEXT");
-  }
-  for (const student of await db.prepare("SELECT id FROM users WHERE role = 'student' AND (qr_token IS NULL OR qr_token = '')").all()) {
-    await db.prepare("UPDATE users SET qr_token = ? WHERE id = ?").run(
-      crypto.randomBytes(24).toString("base64url"),
-      student.id
-    );
+    await db.executeMultiple("ALTER TABLE users ADD COLUMN qr_token TEXT");
   }
   const attendanceColumns = await tableColumnNames("attendance");
   if (!attendanceColumns.has("semester")) {
-    await client.executeMultiple("ALTER TABLE attendance ADD COLUMN semester INTEGER NOT NULL DEFAULT 1 CHECK (semester IN (1, 2))");
+    await db.executeMultiple("ALTER TABLE attendance ADD COLUMN semester INTEGER NOT NULL DEFAULT 1 CHECK (semester IN (1, 2))");
     const secondSemesterStart = addCalendarMonths(firstSemesterStartDate, 6);
     const secondSemesterEnd = shiftDate(addCalendarMonths(secondSemesterStart, 6), -1);
-    await client.executeMultiple(`
+    await db.executeMultiple(`
       UPDATE attendance
       SET semester = CASE
         WHEN session_date >= '${secondSemesterStart}' AND session_date <= '${secondSemesterEnd}' THEN 2
@@ -1999,12 +2079,11 @@ async function initialize() {
     `);
   }
   if (!attendanceColumns.has("voided_at")) {
-    await client.executeMultiple("ALTER TABLE attendance ADD COLUMN voided_at TEXT");
+    await db.executeMultiple("ALTER TABLE attendance ADD COLUMN voided_at TEXT");
   }
   if (!attendanceColumns.has("voided_by_user_id")) {
-    await client.executeMultiple("ALTER TABLE attendance ADD COLUMN voided_by_user_id INTEGER REFERENCES users(id)");
+    await db.executeMultiple("ALTER TABLE attendance ADD COLUMN voided_by_user_id INTEGER REFERENCES users(id)");
   }
-  await ensureDemoAccounts();
 }
 
 let readyPromise;

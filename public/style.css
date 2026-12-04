@@ -551,3 +551,50 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
   .table-wrap tr.program-group-row td { justify-content: flex-start; text-align: left; background: transparent; }
   .table-wrap tr.program-group-row td::before { display: none; }
 }
+
+/* Overview analytics. Chart colors were checked for color-blind separation and contrast in both themes. */
+.analytics-panel { --viz-present: #257de0; --viz-late: #f2a600; --viz-absent: #ec4647; --viz-bar: #257de0; }
+:root[data-theme="dark"] .analytics-panel { --viz-present: #338ced; --viz-late: #d28e05; --viz-absent: #e24d8b; --viz-bar: #338ced; }
+.analytics-head { flex-wrap: wrap; align-items: flex-end; }
+.analytics-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.analytics-actions .search-field { width: 150px; }
+.analytics-actions .btn { min-height: 34px; }
+.analytics-loading { display: grid; gap: 12px; }
+.analytics-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.analytics-tile { padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
+.analytics-tile-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.analytics-tile-value { margin: 6px 0 2px; color: var(--ink); font: 800 22px/1.1 "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.analytics-tile-note { color: var(--text-faint); font-size: 10px; }
+.status-dot { display: inline-grid; width: 15px; height: 15px; place-items: center; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 800; line-height: 1; }
+.status-good { background: #0aac23; }
+.status-warning { background: #fbb315; color: #0b0b0b; }
+.status-critical { background: #dc3c3d; }
+.analytics-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.chart-card { min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.chart-card-wide { grid-column: 1 / -1; }
+.chart-card figcaption { display: grid; gap: 2px; margin-bottom: 10px; }
+.chart-card figcaption strong { color: var(--ink); font-size: 13px; }
+.chart-card figcaption span { color: var(--muted); font-size: 11px; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 6px; color: var(--text-soft); font-size: 11px; }
+.chart-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend-swatch { width: 10px; height: 10px; border-radius: 2px; }
+.chart-area { position: relative; min-height: 60px; }
+.chart-area svg { display: block; max-width: 100%; overflow: visible; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-baseline { stroke: var(--line-strong); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.chart-label { fill: var(--text-soft); font-size: 11px; }
+.chart-value { fill: var(--ink); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart-hit { fill: transparent; }
+.chart-column { outline: none; cursor: default; }
+.chart-column:hover .chart-hit, .chart-column:focus .chart-hit { fill: var(--hover-soft); }
+.chart-column:focus-visible .chart-hit { stroke: var(--green); stroke-width: 1.5; }
+.chart-tooltip { position: absolute; z-index: 3; top: 0; left: 0; min-width: 160px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); box-shadow: 0 8px 24px var(--shadow); color: var(--text-soft); font-size: 11px; pointer-events: none; }
+.chart-tooltip-title { margin-bottom: 5px; color: var(--muted); font-size: 10px; font-weight: 700; }
+.chart-tooltip-row { display: flex; align-items: center; gap: 7px; line-height: 1.7; }
+.chart-tooltip-row strong { min-width: 34px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.chart-tooltip-key { width: 12px; height: 2px; border-radius: 1px; }
+.chart-table { margin-top: 8px; }
+.chart-table summary { color: var(--muted); font-size: 11px; cursor: pointer; }
+.chart-table .table-wrap { margin-top: 8px; }
+@media (max-width: 900px) { .analytics-grid { grid-template-columns: minmax(0, 1fr); } }

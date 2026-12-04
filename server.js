@@ -1912,6 +1912,207 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
   res.json({ dryRun: false, summary: totals, sheets: publicSheets() });
 });
 
+// ---------- Analytics and overall report (admins and facilitators) ----------
+// Saturday-by-Saturday attendance, rates by section and program, standing, and assignment
+// submissions for one semester. Facilitators see their own section. With ?records=1 the
+// response also lists every attendance record, for the overall report download.
+
+function saturdaysBetween(startDate, endDate) {
+  const dates = [];
+  if (startDate > endDate) return dates;
+  let date = startDate;
+  while (!isSaturdayDate(date)) date = shiftDate(date, 1);
+  for (; date <= endDate; date = shiftDate(date, 7)) dates.push(date);
+  return dates;
+}
+
+app.get("/api/analytics", requireAuth, async (req, res) => {
+  if (!["admin", "facilitator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Analytics are available to facilitators and admins." });
+  }
+  const today = sessionDateAndClock().date;
+  const semester = req.query.semester === "2" ? 2 : req.query.semester === "1" ? 1 : getSemesterNumberForDate(today);
+  const startDate = semester === 1 ? firstSemesterStartDate : addCalendarMonths(firstSemesterStartDate, 6);
+  const endDate = shiftDate(addCalendarMonths(startDate, 6), -1);
+  const reportThrough = endDate < today ? endDate : today;
+  const facilitator = req.user.role === "facilitator";
+  const scope = facilitator ? "users.section_id = ?" : "1 = 1";
+  const scopeParameters = facilitator ? [req.user.sectionId || -1] : [];
+
+  const students = await db.prepare(`
+    SELECT users.id, users.full_name, users.username, users.student_number, users.program, users.course, users.year_level,
+           users.last_name, users.first_name, users.middle_name, users.name_suffix,
+           users.section_id, sections.name AS section_name, users.created_at
+    FROM users LEFT JOIN sections ON sections.id = users.section_id
+    WHERE users.role = 'student' AND ${scope}
+    ORDER BY LOWER(sections.name), LOWER(users.full_name)
+  `).all(...scopeParameters);
+  const records = await db.prepare(`
+    SELECT attendance.user_id, attendance.session_date, attendance.status, attendance.check_in, attendance.check_out,
+           attendance.voided_at
+    FROM attendance JOIN users ON users.id = attendance.user_id
+    WHERE attendance.semester = ? AND attendance.session_date <= ? AND users.role = 'student' AND ${scope}
+    ORDER BY attendance.session_date
+  `).all(semester, today, ...scopeParameters);
+
+  const enrolledDate = (student) => new Intl.DateTimeFormat("en-CA", { timeZone })
+    .format(new Date(`${String(student.created_at).replace(" ", "T")}Z`));
+  const counted = new Map();
+  for (const record of records) {
+    if (record.voided_at || !["present", "late"].includes(record.status) || !isSaturdayDate(record.session_date)) continue;
+    if (record.session_date < startDate || record.session_date > endDate) continue;
+    counted.set(`${record.user_id}|${record.session_date}`, record.status);
+  }
+
+  // Saturdays so far this semester. Today's Saturday is still in progress, so nobody is absent yet.
+  const sessions = saturdaysBetween(startDate, reportThrough).map((date) => {
+    const enrolled = students.filter((student) => enrolledDate(student) <= date);
+    const present = enrolled.filter((student) => counted.get(`${student.id}|${date}`) === "present").length;
+    const late = enrolled.filter((student) => counted.get(`${student.id}|${date}`) === "late").length;
+    const inProgress = date === today;
+    return { date, enrolled: enrolled.length, present, late, absent: inProgress ? null : enrolled.length - present - late, inProgress };
+  });
+
+  const studentRows = students.map((student) => {
+    const since = enrolledDate(student);
+    let present = 0;
+    let late = 0;
+    let missed = 0;
+    let sessionsCounted = 0;
+    for (const session of sessions) {
+      if (since > session.date) continue;
+      const status = counted.get(`${student.id}|${session.date}`);
+      if (session.inProgress && !status) continue;
+      sessionsCounted += 1;
+      if (status === "present") present += 1;
+      else if (status === "late") late += 1;
+      else missed += 1;
+    }
+    const absences = missed + Math.floor(late / 3);
+    return {
+      id: student.id,
+      full_name: student.full_name,
+      last_name: student.last_name,
+      first_name: student.first_name,
+      middle_name: student.middle_name,
+      name_suffix: student.name_suffix,
+      username: student.username,
+      student_number: student.student_number,
+      program: student.program || "CWTS",
+      course: student.course,
+      year_level: student.year_level,
+      section_name: student.section_name,
+      enrolled: since,
+      sessions: sessionsCounted,
+      present,
+      late,
+      absent: missed,
+      absences,
+      rate: sessionsCounted ? Math.round(((present + late) / sessionsCounted) * 1000) / 10 : null,
+      standing: absences >= 3 ? "dropped" : absences >= 1 ? "at risk" : "good"
+    };
+  });
+
+  const rateOf = (rows) => {
+    const sessionsCounted = rows.reduce((total, row) => total + row.sessions, 0);
+    const attended = rows.reduce((total, row) => total + row.present + row.late, 0);
+    return sessionsCounted ? Math.round((attended / sessionsCounted) * 1000) / 10 : null;
+  };
+  const groupBy = (key) => {
+    const groups = new Map();
+    for (const row of studentRows) {
+      const name = row[key] || (key === "section_name" ? "No section" : "—");
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(row);
+    }
+    return [...groups.entries()].map(([name, rows]) => ({
+      name,
+      students: rows.length,
+      cwts: rows.filter((row) => row.program === "CWTS").length,
+      lts: rows.filter((row) => row.program === "LTS").length,
+      present: rows.reduce((total, row) => total + row.present, 0),
+      late: rows.reduce((total, row) => total + row.late, 0),
+      absent: rows.reduce((total, row) => total + row.absent, 0),
+      rate: rateOf(rows),
+      atRisk: rows.filter((row) => row.standing === "at risk").length,
+      dropped: rows.filter((row) => row.standing === "dropped").length
+    }));
+  };
+
+  const assignments = await db.prepare(`
+    SELECT assignments.id, assignments.title, assignments.due_date, assignments.section_id, sections.name AS section_name,
+           assignments.archived_at,
+           (SELECT COUNT(*) FROM submissions JOIN users ON users.id = submissions.user_id
+             WHERE submissions.assignment_id = assignments.id AND users.role = 'student' AND ${scope}) AS submitted
+    FROM assignments LEFT JOIN sections ON sections.id = assignments.section_id
+    WHERE ${facilitator ? "(assignments.section_id IS NULL OR assignments.section_id = ?)" : "1 = 1"}
+    ORDER BY assignments.created_at DESC
+  `).all(...scopeParameters, ...scopeParameters);
+  const assignmentRows = assignments.map((assignment) => {
+    const expected = studentRows.filter((row) => !assignment.section_id || students.find((student) => student.id === row.id)?.section_id === assignment.section_id).length;
+    return {
+      title: assignment.title,
+      section_name: assignment.section_name || "All sections",
+      due_date: assignment.due_date,
+      archived: Boolean(assignment.archived_at),
+      submitted: Number(assignment.submitted),
+      expected,
+      rate: expected ? Math.round((Number(assignment.submitted) / expected) * 1000) / 10 : null
+    };
+  });
+
+  const completed = sessions.filter((session) => !session.inProgress);
+  const response = {
+    semester,
+    startDate,
+    endDate,
+    asOf: reportThrough,
+    scope: facilitator ? req.user.sectionName || "Your section" : "All sections",
+    totals: {
+      students: studentRows.length,
+      cwts: studentRows.filter((row) => row.program === "CWTS").length,
+      lts: studentRows.filter((row) => row.program === "LTS").length,
+      sessions: completed.length,
+      rate: rateOf(studentRows),
+      good: studentRows.filter((row) => row.standing === "good").length,
+      atRisk: studentRows.filter((row) => row.standing === "at risk").length,
+      dropped: studentRows.filter((row) => row.standing === "dropped").length,
+      assignments: assignmentRows.length,
+      submissionRate: (() => {
+        const expected = assignmentRows.reduce((total, row) => total + row.expected, 0);
+        return expected ? Math.round((assignmentRows.reduce((total, row) => total + row.submitted, 0) / expected) * 1000) / 10 : null;
+      })()
+    },
+    sessions,
+    sections: groupBy("section_name").sort((a, b) => a.name.localeCompare(b.name)),
+    programs: groupBy("program").sort((a, b) => a.name.localeCompare(b.name)),
+    students: studentRows,
+    assignments: assignmentRows
+  };
+  if (req.query.records === "1") {
+    const byId = new Map(studentRows.map((row) => [row.id, row]));
+    response.records = records.filter((record) => byId.has(record.user_id)).map((record) => {
+      const student = byId.get(record.user_id);
+      return {
+        date: record.session_date,
+        full_name: student.full_name,
+        last_name: student.last_name,
+        first_name: student.first_name,
+        middle_name: student.middle_name,
+        name_suffix: student.name_suffix,
+        username: student.username,
+        program: student.program,
+        section_name: student.section_name,
+        check_in: record.check_in,
+        check_out: record.check_out,
+        status: record.voided_at ? "voided" : record.status
+      };
+    });
+    await writeAudit(req.user, "Exported the overall report", `Semester ${semester} · ${response.scope}`);
+  }
+  res.json(response);
+});
+
 // ---------- User management (admin) ----------
 async function findManagedUser(req, res) {
   const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(Number(req.params.id));

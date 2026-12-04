@@ -793,6 +793,12 @@ async function renderOverview(main) {
     </section>` : "";
   main.innerHTML = `${dashboardHero}
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
+    ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
+      <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
+        <div class="analytics-actions"><label class="search-field" for="analytics-semester">Semester<select id="analytics-semester" data-analytics-semester><option value="1">1st semester</option><option value="2">2nd semester</option></select></label>
+        <button class="btn btn-primary btn-small" type="button" data-export-report>Export overall report</button></div></div>
+      <div data-analytics-body></div>
+    </section>`}
     <section class="panel">
       <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div></div>
       ${attendanceTable(students, state.user.role === "student")}
@@ -801,10 +807,387 @@ async function renderOverview(main) {
       ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments and activities posted for your section will appear here.</div>`}
     </section>`;
   document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
+  const analyticsPanel = main.querySelector("#analytics-panel");
+  if (analyticsPanel) {
+    analyticsPanel.querySelector("[data-analytics-semester]").addEventListener("change", (event) => loadAnalytics(main, event.currentTarget.value));
+    analyticsPanel.querySelector("[data-export-report]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const label = button.textContent;
+      button.disabled = true;
+      button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing report…`;
+      try {
+        const result = await exportOverallReport(analyticsPanel.querySelector("[data-analytics-semester]").value);
+        showToast(`Overall report ready: ${result.students} student${result.students === 1 ? "" : "s"}, ${result.records} attendance record${result.records === 1 ? "" : "s"}.`);
+      } catch (error) {
+        showToast(errorText(error), "bad");
+      } finally {
+        button.textContent = label;
+        button.disabled = false;
+      }
+    });
+    loadAnalytics(main);
+  }
   document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.dashboardView));
   });
   bindStudentReportLinks(main);
+}
+
+// ---------- Overview analytics (facilitators and admins) ----------
+
+const svgNamespace = "http://www.w3.org/2000/svg";
+
+function svgElement(name, attributes = {}) {
+  const element = document.createElementNS(svgNamespace, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
+function shortDate(date) {
+  return new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00Z`));
+}
+
+function percentText(value) {
+  return value === null || value === undefined ? "—" : `${Number(value).toFixed(value % 1 ? 1 : 0)}%`;
+}
+
+function niceMax(value) {
+  if (value <= 5) return 5;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((candidate) => value / candidate <= 5) || 10 * magnitude;
+  return Math.ceil(value / step) * step;
+}
+
+// One tooltip per chart; values lead, labels follow. Text goes in with textContent.
+function chartTooltip(container) {
+  const tip = document.createElement("div");
+  tip.className = "chart-tooltip";
+  tip.setAttribute("role", "status");
+  tip.hidden = true;
+  container.appendChild(tip);
+  return {
+    show(target, title, rows, event) {
+      tip.replaceChildren();
+      const heading = document.createElement("div");
+      heading.className = "chart-tooltip-title";
+      heading.textContent = title;
+      tip.appendChild(heading);
+      for (const row of rows) {
+        const line = document.createElement("div");
+        line.className = "chart-tooltip-row";
+        if (row.color) {
+          const key = document.createElement("span");
+          key.className = "chart-tooltip-key";
+          key.style.background = row.color;
+          line.appendChild(key);
+        }
+        const value = document.createElement("strong");
+        value.textContent = row.value;
+        const label = document.createElement("span");
+        label.textContent = row.label;
+        line.append(value, label);
+        tip.appendChild(line);
+      }
+      tip.hidden = false;
+      const box = container.getBoundingClientRect();
+      const mark = target.getBoundingClientRect();
+      const x = event?.clientX ?? mark.left + mark.width / 2;
+      const y = event?.clientY ?? mark.top;
+      const left = Math.min(Math.max(8, x - box.left + 14), box.width - tip.offsetWidth - 8);
+      const top = Math.max(8, y - box.top - tip.offsetHeight - 12);
+      tip.style.transform = `translate(${left}px, ${top}px)`;
+    },
+    hide() { tip.hidden = true; }
+  };
+}
+
+function chartColor(name) {
+  return getComputedStyle(document.querySelector(".analytics-panel") || document.documentElement).getPropertyValue(name).trim();
+}
+
+// Stacked columns: present, late, and absent students for each Saturday.
+function drawSessionChart(container, sessions) {
+  container.replaceChildren();
+  if (!sessions.length) {
+    container.innerHTML = `<div class="empty">No Saturday sessions in this semester yet.</div>`;
+    return;
+  }
+  const width = Math.max(300, container.clientWidth);
+  const height = 240;
+  const margin = { top: 14, right: 10, bottom: 30, left: 36 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const maxValue = niceMax(Math.max(1, ...sessions.map((session) => session.enrolled)));
+  const band = plotWidth / sessions.length;
+  const barWidth = Math.max(4, Math.min(24, band * 0.62));
+  const y = (value) => margin.top + plotHeight - (value / maxValue) * plotHeight;
+  const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Attendance by Saturday: present, late, and absent students" });
+  const ticks = 4;
+  for (let index = 0; index <= ticks; index++) {
+    const value = (maxValue / ticks) * index;
+    svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(value), y2: y(value), class: "chart-grid" }));
+    const label = svgElement("text", { x: margin.left - 8, y: y(value) + 3, class: "chart-axis", "text-anchor": "end" });
+    label.textContent = Math.round(value).toLocaleString("en-US");
+    svg.appendChild(label);
+  }
+  const labelEvery = Math.max(1, Math.ceil(sessions.length / Math.max(1, Math.floor(plotWidth / 52))));
+  const colors = { present: chartColor("--viz-present"), late: chartColor("--viz-late"), absent: chartColor("--viz-absent") };
+  const tooltip = chartTooltip(container);
+  sessions.forEach((session, index) => {
+    const center = margin.left + band * index + band / 2;
+    const group = svgElement("g", { class: "chart-column", tabindex: "0" });
+    const attended = session.present + session.late;
+    const rate = session.enrolled && !session.inProgress ? (attended / session.enrolled) * 100 : null;
+    group.setAttribute("aria-label", `${displayDate(session.date)}: ${session.present} present, ${session.late} late, ${session.inProgress ? "session in progress" : `${session.absent} absent`}`);
+    group.appendChild(svgElement("rect", { x: center - band / 2, y: margin.top, width: band, height: plotHeight, class: "chart-hit" }));
+    // Bottom-up segments with a 2px surface gap; only the top segment gets the 4px rounded end.
+    const segments = [["present", session.present], ["late", session.late], ["absent", session.absent || 0]].filter(([, value]) => value > 0);
+    let base = 0;
+    segments.forEach(([key, value], segmentIndex) => {
+      const top = y(base + value);
+      const bottom = y(base) - (segmentIndex ? 2 : 0);
+      const h = Math.max(1, bottom - top);
+      const x = center - barWidth / 2;
+      if (segmentIndex === segments.length - 1) {
+        const r = Math.min(4, h, barWidth / 2);
+        group.appendChild(svgElement("path", { d: `M${x},${top + h} V${top + r} Q${x},${top} ${x + r},${top} H${x + barWidth - r} Q${x + barWidth},${top} ${x + barWidth},${top + r} V${top + h} Z`, fill: colors[key] }));
+      } else {
+        group.appendChild(svgElement("rect", { x, y: top, width: barWidth, height: h, fill: colors[key] }));
+      }
+      base += value;
+    });
+    if (index % labelEvery === 0 || index === sessions.length - 1) {
+      const label = svgElement("text", { x: center, y: height - 10, class: "chart-axis", "text-anchor": "middle" });
+      label.textContent = shortDate(session.date);
+      svg.appendChild(label);
+    }
+    const show = (event) => tooltip.show(group, `${displayDate(session.date)}${session.inProgress ? " · in progress" : ""}`, [
+      { color: colors.present, value: session.present, label: "present" },
+      { color: colors.late, value: session.late, label: "late" },
+      { color: colors.absent, value: session.inProgress ? "—" : session.absent, label: session.inProgress ? "absent (not final yet)" : "absent" },
+      { value: rate === null ? "—" : percentText(Math.round(rate * 10) / 10), label: `attendance of ${session.enrolled} enrolled` }
+    ], event);
+    group.addEventListener("pointermove", show);
+    group.addEventListener("focus", () => show());
+    group.addEventListener("pointerleave", () => tooltip.hide());
+    group.addEventListener("blur", () => tooltip.hide());
+    svg.appendChild(group);
+  });
+  svg.appendChild(svgElement("line", { x1: margin.left, x2: width - margin.right, y1: y(0), y2: y(0), class: "chart-baseline" }));
+  container.prepend(svg);
+}
+
+// Horizontal bars: attendance rate for each section, value at the tip.
+function drawSectionChart(container, sections) {
+  container.replaceChildren();
+  const rows = sections.filter((section) => section.rate !== null);
+  if (!rows.length) {
+    container.innerHTML = `<div class="empty">Rates appear after the first Saturday session.</div>`;
+    return;
+  }
+  const width = Math.max(280, container.clientWidth);
+  const labelWidth = Math.min(150, Math.max(80, width * 0.32));
+  const rowHeight = 30;
+  const margin = { top: 6, right: 48, bottom: 22, left: labelWidth };
+  const height = margin.top + rows.length * rowHeight + margin.bottom;
+  const plotWidth = width - margin.left - margin.right;
+  const x = (value) => margin.left + (value / 100) * plotWidth;
+  const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Attendance rate by section" });
+  [0, 25, 50, 75, 100].forEach((value) => {
+    svg.appendChild(svgElement("line", { x1: x(value), x2: x(value), y1: margin.top, y2: height - margin.bottom, class: value ? "chart-grid" : "chart-baseline" }));
+    const label = svgElement("text", { x: x(value), y: height - 6, class: "chart-axis", "text-anchor": "middle" });
+    label.textContent = `${value}%`;
+    svg.appendChild(label);
+  });
+  const color = chartColor("--viz-bar");
+  const tooltip = chartTooltip(container);
+  rows.forEach((section, index) => {
+    const center = margin.top + index * rowHeight + rowHeight / 2;
+    const group = svgElement("g", { class: "chart-column", tabindex: "0", "aria-label": `${section.name}: ${percentText(section.rate)} attendance` });
+    group.appendChild(svgElement("rect", { x: 0, y: center - rowHeight / 2, width, height: rowHeight, class: "chart-hit" }));
+    const name = svgElement("text", { x: margin.left - 10, y: center + 4, class: "chart-label", "text-anchor": "end" });
+    name.textContent = section.name.length > 22 ? `${section.name.slice(0, 21)}…` : section.name;
+    group.appendChild(name);
+    const barHeight = 16;
+    const end = x(section.rate);
+    const length = Math.max(2, end - margin.left);
+    const r = Math.min(4, length / 2);
+    group.appendChild(svgElement("path", { d: `M${margin.left},${center - barHeight / 2} H${margin.left + length - r} Q${margin.left + length},${center - barHeight / 2} ${margin.left + length},${center - barHeight / 2 + r} V${center + barHeight / 2 - r} Q${margin.left + length},${center + barHeight / 2} ${margin.left + length - r},${center + barHeight / 2} H${margin.left} Z`, fill: color }));
+    const value = svgElement("text", { x: margin.left + length + 6, y: center + 4, class: "chart-value" });
+    value.textContent = percentText(section.rate);
+    group.appendChild(value);
+    const show = (event) => tooltip.show(group, section.name, [
+      { color, value: percentText(section.rate), label: "attendance rate" },
+      { value: section.students, label: `students (${section.cwts} CWTS, ${section.lts} LTS)` },
+      { value: `${section.present} / ${section.late} / ${section.absent}`, label: "present / late / absent" }
+    ], event);
+    group.addEventListener("pointermove", show);
+    group.addEventListener("focus", () => show());
+    group.addEventListener("pointerleave", () => tooltip.hide());
+    group.addEventListener("blur", () => tooltip.hide());
+    svg.appendChild(group);
+  });
+  container.prepend(svg);
+}
+
+function analyticsTiles(data) {
+  const { totals, programs } = data;
+  const program = (name) => programs.find((item) => item.name === name);
+  const tiles = [
+    { label: "Attendance rate", value: percentText(totals.rate), note: `${totals.sessions} Saturday${totals.sessions === 1 ? "" : "s"} held so far` },
+    { label: "CWTS", value: totals.cwts, note: `${percentText(program("CWTS")?.rate)} attendance` },
+    { label: "LTS", value: totals.lts, note: `${percentText(program("LTS")?.rate)} attendance` },
+    { label: "Good standing", value: totals.good, note: "No absences", status: "good" },
+    { label: "At risk", value: totals.atRisk, note: "1–2 absences (3 lates = 1)", status: "warning" },
+    { label: "Dropped", value: totals.dropped, note: "3 or more absences", status: "critical" },
+    { label: "Submissions", value: percentText(totals.submissionRate), note: `${totals.assignments} assignment${totals.assignments === 1 ? "" : "s"}` }
+  ];
+  const icon = { good: "✓", warning: "!", critical: "✕" };
+  return `<div class="analytics-tiles">${tiles.map((tile) => `<div class="analytics-tile">
+      <div class="analytics-tile-label">${tile.status ? `<span class="status-dot status-${tile.status}" aria-hidden="true">${icon[tile.status]}</span>` : ""}${escapeHtml(tile.label)}</div>
+      <div class="analytics-tile-value">${escapeHtml(tile.value)}</div><div class="analytics-tile-note">${escapeHtml(tile.note)}</div></div>`).join("")}</div>`;
+}
+
+function followUpTable(students) {
+  const rows = students.filter((student) => student.standing !== "good")
+    .sort((a, b) => b.absences - a.absences || sheetStudentName(a).localeCompare(sheetStudentName(b))).slice(0, 10);
+  if (!rows.length) return `<div class="empty">No students have absences this semester.</div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Program</th><th>Absences</th><th>Late</th><th>Rate</th><th>Standing</th></tr></thead><tbody>${rows.map((student) => `<tr>
+      <td><button type="button" class="student-profile-link" data-student-report="${Number(student.id)}">${escapeHtml(sheetStudentName(student))}</button></td>
+      <td>${escapeHtml(student.section_name || "—")}</td><td>${escapeHtml(student.program)}</td><td>${student.absences}</td><td>${student.late}</td><td>${percentText(student.rate)}</td>
+      <td><span class="badge ${student.standing === "dropped" ? "absent" : "late"}">${student.standing === "dropped" ? "✕ Dropped" : "! At risk"}</span></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function loadAnalytics(main, semester = "") {
+  const panel = main.querySelector("#analytics-panel");
+  if (!panel) return;
+  const body = panel.querySelector("[data-analytics-body]");
+  body.innerHTML = `<div class="analytics-loading"><div class="skeleton-block" style="height:84px"></div><div class="skeleton-block" style="height:240px"></div></div>`;
+  const token = (panel.loadToken || 0) + 1;
+  panel.loadToken = token;
+  let data;
+  try {
+    data = await request(`/api/analytics${semester ? `?semester=${semester}` : ""}`);
+  } catch (error) {
+    if (panel.loadToken === token) body.innerHTML = `<div class="form-error">${escapeHtml(errorText(error))}</div>`;
+    return;
+  }
+  // Only the latest request is drawn, so switching semesters quickly never shows older numbers.
+  if (!panel.isConnected || panel.loadToken !== token) return;
+  panel.querySelector("[data-analytics-semester]").value = String(data.semester);
+  panel.querySelector("[data-analytics-caption]").textContent =
+    `${data.semester === 1 ? "1st" : "2nd"} semester · ${data.scope} · ${displayDate(data.startDate)} to ${displayDate(data.endDate)}${data.asOf < data.startDate ? " · starts " + displayDate(data.startDate) : `, data through ${displayDate(data.asOf)}`}`;
+  const legend = [["--viz-present", "Present"], ["--viz-late", "Late"], ["--viz-absent", "Absent"]]
+    .map(([color, label]) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:var(${color})"></span>${label}</span>`).join("");
+  body.innerHTML = `${analyticsTiles(data)}
+    <div class="analytics-grid">
+      <figure class="chart-card chart-card-wide"><figcaption><strong>Attendance by Saturday</strong><span>Students present, late, and absent at each session</span></figcaption>
+        <div class="chart-legend">${legend}</div><div class="chart-area" data-chart-sessions></div>
+        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Saturday</th><th>Enrolled</th><th>Present</th><th>Late</th><th>Absent</th><th>Rate</th></tr></thead><tbody>${data.sessions.map((session) => `<tr><td>${escapeHtml(displayDate(session.date))}${session.inProgress ? " (in progress)" : ""}</td><td>${session.enrolled}</td><td>${session.present}</td><td>${session.late}</td><td>${session.inProgress ? "—" : session.absent}</td><td>${session.inProgress || !session.enrolled ? "—" : percentText(Math.round(((session.present + session.late) / session.enrolled) * 1000) / 10)}</td></tr>`).join("")}</tbody></table></div></details>
+      </figure>
+      <figure class="chart-card chart-card-wide"><figcaption><strong>Attendance rate by section</strong><span>Present or late, out of Saturdays counted</span></figcaption>
+        <div class="chart-area" data-chart-sections></div>
+        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th><th>CWTS</th><th>LTS</th><th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td><td>${section.cwts}</td><td>${section.lts}</td><td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
+      </figure>
+      <figure class="chart-card chart-card-wide"><figcaption><strong>Students to follow up</strong><span>Most absences first (3 late marks count as 1 absence)</span></figcaption>
+        ${followUpTable(data.students)}
+      </figure>
+    </div>`;
+  bindStudentReportLinks(body);
+  // Charts are drawn to the width of their box, and again whenever that width changes
+  // (the page fading in, a window resize, or the sidebar collapsing on small screens).
+  panel.analyticsObserver?.disconnect();
+  const charts = [
+    [body.querySelector("[data-chart-sessions]"), (area) => drawSessionChart(area, data.sessions)],
+    [body.querySelector("[data-chart-sections]"), (area) => drawSectionChart(area, data.sections)]
+  ];
+  const widths = new Map();
+  const observer = new ResizeObserver(() => {
+    if (!panel.isConnected) return observer.disconnect();
+    for (const [area, draw] of charts) {
+      const width = Math.round(area.clientWidth);
+      if (!width || widths.get(area) === width) continue;
+      widths.set(area, width);
+      draw(area);
+    }
+  });
+  charts.forEach(([area]) => observer.observe(area));
+  panel.analyticsObserver = observer;
+}
+
+// ---------- Overall report (Excel) ----------
+
+function reportSheet(name, headers, rows, numberColumns = []) {
+  return {
+    name,
+    widths: headers.map((header) => Math.min(44, Math.max(10, header.length + 4))),
+    merges: [],
+    freezeRows: 1,
+    titleRows: 1,
+    rows: [
+      { height: 20, cells: headers.map((header) => ({ value: header, style: 2 })) },
+      ...rows.map((row) => ({ height: 18, cells: row.map((value, index) => ({ value: value ?? "", style: numberColumns.includes(index) || typeof value === "number" ? 4 : 5 })) }))
+    ]
+  };
+}
+
+async function exportOverallReport(semester) {
+  const data = await request(`/api/analytics?records=1${semester ? `&semester=${semester}` : ""}`);
+  const { totals } = data;
+  const generated = new Intl.DateTimeFormat("en-US", { timeZone: state.timeZone, dateStyle: "long", timeStyle: "short" }).format(new Date());
+  const summaryRows = [
+    ["Semester", data.semester === 1 ? "1st semester" : "2nd semester"],
+    ["Period", `${displayDate(data.startDate)} to ${displayDate(data.endDate)}`],
+    ["Data through", displayDate(data.asOf)],
+    ["Scope", data.scope],
+    ["Generated", `${generated} by ${state.user.fullName}`],
+    ["Students", totals.students],
+    ["CWTS students", totals.cwts],
+    ["LTS students", totals.lts],
+    ["Saturdays held", totals.sessions],
+    ["Attendance rate (%)", totals.rate ?? ""],
+    ["Good standing (no absences)", totals.good],
+    ["At risk (1–2 absences)", totals.atRisk],
+    ["Dropped (3 or more absences)", totals.dropped],
+    ["Assignments", totals.assignments],
+    ["Submission rate (%)", totals.submissionRate ?? ""]
+  ];
+  const summary = {
+    name: "Summary",
+    widths: [32, 48],
+    merges: ["A1:B1"],
+    freezeRows: 0,
+    titleRows: 0,
+    rows: [
+      { height: 22, cells: [{ value: "NSTP ATTENDANCE · OVERALL REPORT", style: 3 }, { value: "", style: 3 }] },
+      ...summaryRows.map(([label, value]) => ({ height: 18, cells: [{ value: label, style: 2 }, { value, style: typeof value === "number" ? 4 : 5 }] }))
+    ]
+  };
+  const time = (value) => (value ? displayTime(value) : "");
+  const sheets = [
+    summary,
+    reportSheet("Saturdays", ["Date", "Enrolled", "Present", "Late", "Absent", "Attendance rate (%)", "Note"],
+      data.sessions.map((session) => [session.date, session.enrolled, session.present, session.late, session.inProgress ? "" : session.absent,
+        session.inProgress || !session.enrolled ? "" : Math.round(((session.present + session.late) / session.enrolled) * 1000) / 10, session.inProgress ? "In progress" : ""])),
+    reportSheet("Sections", ["Section", "Students", "CWTS", "LTS", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
+      data.sections.map((section) => [section.name, section.students, section.cwts, section.lts, section.present, section.late, section.absent, section.rate ?? "", section.atRisk, section.dropped])),
+    reportSheet("Programs", ["Program", "Students", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
+      data.programs.map((program) => [program.name, program.students, program.present, program.late, program.absent, program.rate ?? "", program.atRisk, program.dropped])),
+    reportSheet("Students", ["#", "Name", "Email", "School ID", "Program", "Course", "Year", "Section", "Saturdays counted", "Present", "Late", "Absent", "Absences (incl. lates)", "Attendance rate (%)", "Standing"],
+      [...data.students].sort((a, b) => (a.section_name || "~").localeCompare(b.section_name || "~") || a.program.localeCompare(b.program) || sheetStudentName(a).localeCompare(sheetStudentName(b)))
+        .map((student, index) => [index + 1, sheetStudentName(student), student.username, student.student_number || "", student.program, student.course || "", student.year_level ?? "", student.section_name || "",
+          student.sessions, student.present, student.late, student.absent, student.absences, student.rate ?? "", student.standing === "good" ? "Good" : student.standing === "dropped" ? "Dropped" : "At risk"])),
+    reportSheet("Attendance records", ["Date", "Name", "Email", "Program", "Section", "Time in", "Time out", "Status"],
+      (data.records || []).map((record) => [record.date, sheetStudentName(record), record.username, record.program, record.section_name || "", time(record.check_in), time(record.check_out), record.status])),
+    reportSheet("Assignments", ["Title", "Section", "Due date", "Submitted", "Expected", "Submission rate (%)", "Archived"],
+      data.assignments.map((assignment) => [assignment.title, assignment.section_name, assignment.due_date || "", assignment.submitted, assignment.expected, assignment.rate ?? "", assignment.archived ? "Yes" : "No"]))
+  ];
+  sheets[4].widths = [5, 40, 30, 14, 9, 12, 6, 22, 10, 9, 7, 8, 12, 12, 10];
+  sheets[5].widths = [12, 40, 30, 9, 22, 11, 11, 10];
+  sheets[6].widths = [40, 22, 12, 11, 10, 14, 10];
+  const scope = data.scope.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+  downloadBlob(`nstp-overall-report-sem${data.semester}-${scope}-${data.asOf}.xlsx`, buildWorkbook(sheets));
+  return { students: totals.students, records: (data.records || []).length };
 }
 
 function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false) {
@@ -2409,6 +2792,7 @@ const sheetStyles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </styleSheet>`;
 
 function worksheetXml(sheet) {
+  const frozen = sheet.freezeRows ?? 2;
   const rows = sheet.rows.map((row, rowIndex) => {
     const cells = row.cells.map((cell, columnIndex) => {
       const ref = `${columnLetter(columnIndex)}${rowIndex + 1}`;
@@ -2422,11 +2806,11 @@ function worksheetXml(sheet) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
-<sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<sheetViews><sheetView workbookViewId="0">${frozen ? `<pane ySplit="${frozen}" topLeftCell="A${frozen + 1}" activePane="bottomLeft" state="frozen"/>` : ""}</sheetView></sheetViews>
 <sheetFormatPr defaultRowHeight="15"/>
 <cols>${sheet.widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("")}</cols>
 <sheetData>${rows}</sheetData>
-<mergeCells count="${sheet.merges.length}">${sheet.merges.map((range) => `<mergeCell ref="${range}"/>`).join("")}</mergeCells>
+${sheet.merges.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((range) => `<mergeCell ref="${range}"/>`).join("")}</mergeCells>` : ""}
 <printOptions horizontalCentered="1"/>
 <pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
 <pageSetup orientation="portrait" fitToWidth="1" fitToHeight="0"/>
@@ -2448,7 +2832,7 @@ function buildWorkbook(sheets) {
     { name: "_rels/.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: "xl/workbook.xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${names.map((name, index) => `<sheet name="${xmlText(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets><definedNames>${names.map((name, index) => `<definedName name="_xlnm.Print_Titles" localSheetId="${index}">'${xmlText(name)}'!$1:$2</definedName>`).join("")}</definedNames></workbook>` },
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${names.map((name, index) => `<sheet name="${xmlText(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets>${sheets.some((sheet) => (sheet.titleRows ?? 2) > 0) ? `<definedNames>${names.map((name, index) => (sheets[index].titleRows ?? 2) > 0 ? `<definedName name="_xlnm.Print_Titles" localSheetId="${index}">'${xmlText(name)}'!$1:$${sheets[index].titleRows ?? 2}</definedName>` : "").join("")}</definedNames>` : ""}</workbook>` },
     { name: "xl/_rels/workbook.xml.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
     { name: "xl/styles.xml", data: sheetStyles },
@@ -2534,7 +2918,7 @@ async function renderPrograms(main) {
       <div id="program-list"></div></section>`;
   let filtered = [];
   const programOrder = (student) => (student.program || "CWTS") === "CWTS" ? 0 : 1;
-  const groupKey = (student) => `${student.section_name || "No section"} ${student.program || "CWTS"}`;
+  const groupKey = (student) => `${student.section_name || "No section"}|${student.program || "CWTS"}`;
   const groupStudents = (list) => {
     const groups = new Map();
     [...list].sort((a, b) => (a.section_name || "~").localeCompare(b.section_name || "~") || programOrder(a) - programOrder(b) ||

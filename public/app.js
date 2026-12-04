@@ -31,12 +31,24 @@ function themeToggleMarkup(extraClass = "") {
   return `<button type="button" class="theme-toggle ${extraClass}" data-theme-toggle aria-pressed="${dark}" aria-label="Switch to ${dark ? "light" : "dark"} mode" title="Switch to ${dark ? "light" : "dark"} mode"><span class="theme-toggle-icon" aria-hidden="true">${dark ? "☀" : "☾"}</span><span class="theme-toggle-label">${dark ? "Light" : "Dark"}</span></button>`;
 }
 
+// The theme choice belongs to the signed-in workspace; sign-in screens always use the light look.
+function savedTheme() {
+  let theme = null;
+  try { theme = localStorage.getItem("nstp-theme"); } catch {}
+  if (theme === "light" || theme === "dark") return theme;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0e1411" : "#14261f");
+}
+
 function setTheme(theme) {
   const root = document.documentElement;
   root.classList.add("theme-switching");
-  root.dataset.theme = theme;
+  applyTheme(theme);
   try { localStorage.setItem("nstp-theme", theme); } catch {}
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0e1411" : "#14261f");
   document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
     const extra = [...button.classList].filter((name) => name !== "theme-toggle").join(" ");
     button.outerHTML = themeToggleMarkup(extra);
@@ -202,7 +214,8 @@ function attendanceBadgeClass(student) {
 }
 
 function renderStartupError(error) {
-  appRoot.innerHTML = `<section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}<div class="auth-card"><div class="brand-mark">NSTP</div><h1>Attendance portal</h1><p>${escapeHtml(errorText(error))}</p><button class="btn btn-primary" onclick="reloadApp()">Try again</button></div></section>`;
+  applyTheme("light");
+  appRoot.innerHTML = `<section class="auth-wrap"><div class="auth-card"><div class="brand-mark">NSTP</div><h1>Attendance portal</h1><p>${escapeHtml(errorText(error))}</p><button class="btn btn-primary" onclick="reloadApp()">Try again</button></div></section>`;
 }
 
 async function boot() {
@@ -286,8 +299,9 @@ window.addEventListener("pageshow", (event) => {
 function renderSetup() {
   sessionStorage.removeItem("demo-session");
   sessionStorage.removeItem("demo-session-role");
+  applyTheme("light");
   appRoot.innerHTML = `
-    <section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}
+    <section class="auth-wrap">
       <div class="auth-card">
         <div class="brand-mark">NSTP</div>
         <div class="eyebrow" style="margin-top:24px">First-time setup</div>
@@ -328,7 +342,8 @@ function renderSetup() {
 }
 
 function renderPasswordSetup(token) {
-  appRoot.innerHTML = `<section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}<div class="auth-card">
+  applyTheme("light");
+  appRoot.innerHTML = `<section class="auth-wrap"><div class="auth-card">
     <div class="brand-mark">NSTP</div><div class="eyebrow" style="margin-top:24px">Account security</div>
     <h1>Set your password</h1><p>Choose a password with at least 10 characters. This link can be used once.</p>
     <form id="password-setup-form"><div class="field"><label for="setup-password">New password</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></div>
@@ -368,8 +383,9 @@ function renderLogin() {
     ["facilitator", "Facilitator"],
     ["admin", "Admin"]
   ];
+  applyTheme("light");
   appRoot.innerHTML = `
-    <section class="auth-wrap signin-wrap">${themeToggleMarkup("auth-theme-toggle")}
+    <section class="auth-wrap signin-wrap">
       <div class="auth-card">
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">NSTP ATTENDANCE</div>
@@ -440,6 +456,7 @@ async function renderPortal() {
   const nav = portalNavigation();
   if (!nav.some(([view]) => view === state.activeView)) state.activeView = "overview";
   state.studentReportTrigger = null;
+  applyTheme(savedTheme());
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>

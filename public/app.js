@@ -1366,10 +1366,9 @@ async function renderRoster(main) {
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
     <td>${escapeHtml(facilitator.username)}</td>
     <td>${escapeHtml(facilitator.section_name || "No section assigned")}</td>
-    <td><div class="row-actions"><select class="inline-select" data-facilitator-section="${facilitator.id}" aria-label="Section for ${escapeHtml(facilitator.full_name)}"><option value="">No section (unassigned)</option>${sections.map((section) => `<option value="${section.id}" ${section.id === facilitator.section_id ? "selected" : ""}>${escapeHtml(section.name)}</option>`).join("")}</select><button class="btn btn-secondary btn-small" type="button" data-facilitator-save="${facilitator.id}">Save</button></div></td>
   </tr>`).join("");
-  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Assign, move, or unassign a facilitator: choose a section and select Save. You can also do this on the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
-      ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th><th>Change section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
+  const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Assign, move, or unassign facilitators on the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
+      ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
     </section>` : "";
   const unassignedPanel = !admin ? `<section class="panel">
       <div class="panel-head"><div><h2>Unassigned students</h2><p>Assign legacy unassigned student accounts to ${escapeHtml(state.user.sectionName || "your section")}.</p></div><span class="badge">${unassignedStudents.length} waiting</span></div>
@@ -2320,18 +2319,6 @@ function bindUserManagement(main, users, sections, rerender) {
         await rerender();
       }
     });
-  }));
-  main.querySelectorAll("[data-facilitator-save]").forEach((button) => button.addEventListener("click", async () => {
-    const select = main.querySelector(`[data-facilitator-section="${button.dataset.facilitatorSave}"]`);
-    button.disabled = true;
-    try {
-      await request(`/api/users/${encodeURIComponent(button.dataset.facilitatorSave)}/section`, { method: "PATCH", body: { sectionId: select.value || null } });
-      showToast(select.value ? "Facilitator assigned." : "Facilitator unassigned.");
-      await rerender();
-    } catch (error) {
-      showToast(errorText(error), "bad");
-      button.disabled = false;
-    }
   }));
 }
 

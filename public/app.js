@@ -487,33 +487,37 @@ async function renderPortal() {
     state.activeSubmissionTab = button.dataset.subtab;
     switchView("submissions").catch((error) => console.error(error));
   }));
-  document.getElementById("logout").addEventListener("click", async () => {
-    try {
-      await releaseCameraScanner();
-    } catch (error) {
-      const result = document.getElementById("scan-result");
-      if (result) {
-        result.className = "scan-result bad";
-        result.textContent = `Unable to stop camera: ${errorText(error)}`;
-        return;
-      }
-      throw error;
-    }
-    try {
-      await request("/api/logout", { method: "POST" });
-    } catch (error) {
-      window.alert(`Unable to sign out: ${errorText(error)}`);
-      return;
-    }
-    state.user = null;
-    state.csrfToken = "";
-    sessionStorage.setItem("nstp-require-login", "true");
-    sessionStorage.removeItem("demo-session");
-    sessionStorage.removeItem("demo-session-role");
-    state.demoSessionRole = "";
-    renderLogin();
+  // Signing out asks for a final confirmation first; nothing changes if it is cancelled.
+  document.getElementById("logout").addEventListener("click", () => {
+    openFormModal({
+      title: "Sign out",
+      description: "Are you sure you want to log out?",
+      fields: "",
+      submitLabel: "Yes, log out",
+      onSubmit: signOut
+    });
   });
   await renderView();
+}
+
+async function signOut() {
+  try {
+    await releaseCameraScanner();
+  } catch (error) {
+    throw new Error(`Unable to stop camera: ${errorText(error)}`);
+  }
+  try {
+    await request("/api/logout", { method: "POST" });
+  } catch (error) {
+    throw new Error(`Unable to sign out: ${errorText(error)}`);
+  }
+  state.user = null;
+  state.csrfToken = "";
+  sessionStorage.setItem("nstp-require-login", "true");
+  sessionStorage.removeItem("demo-session");
+  sessionStorage.removeItem("demo-session-role");
+  state.demoSessionRole = "";
+  renderLogin();
 }
 
 let viewRenderCount = 0;

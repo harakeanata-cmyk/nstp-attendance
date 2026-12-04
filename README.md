@@ -9,7 +9,11 @@ A self-hosted NSTP attendance portal with QR and barcode scanning, role-based ac
 3. Run `npm start`.
 4. Open `http://localhost:3000` and create the first administrator account with separate name fields, an institutional email, and an app-managed password.
 
-The database is created at `data/attendance.sqlite`. Back up this file regularly. Set `PORT` to change the listening port, or `DATA_DIR` to store the database in a different directory. The app uses `Asia/Manila` by default; set `TIME_ZONE` to an IANA timezone if needed.
+The database is created at `data/attendance.sqlite`. Back up this file regularly. Set `PORT` to change the listening port, or `DATA_DIR` to store the database in a different directory. The app uses `Asia/Manila` by default; set `TIME_ZONE` to an IANA timezone if needed. Attachments are stored in the database; attachments uploaded before this change remain in `data/uploads/`.
+
+## Deploy on Vercel
+
+Vercel has no permanent disk and runs several copies of the app at once, so the deployment needs a shared [Turso](https://turso.tech) database. In the Vercel project, add Turso from **Storage**, and make sure the project has `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` environment variables, then redeploy. When the Turso database is empty, the app creates the demo accounts so the sign-in page works right away. Without these variables, a Vercel deployment falls back to a temporary database that is wiped when Vercel restarts the app and is not shared between copies, so sign-ins fail. Vercel limits request bodies to 4.5 MB, so larger attachments cannot be uploaded there.
 
 Student account setup links are emailed only after SMTP delivery is configured with `SMTP_HOST`, `MAIL_FROM`, and optionally `SMTP_PORT`, `SMTP_SECURE=true`, `SMTP_USER`, and `SMTP_PASS`. Set `APP_BASE_URL` to the public HTTPS address of the app so emailed links point to the right host. The app never emails passwords; student accounts must already be on the roster, and students verify their institutional email with a single-use link that expires after 30 minutes.
 

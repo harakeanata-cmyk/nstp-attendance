@@ -4,7 +4,7 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{public/**,node_modules/sql.js/dist/sql-wasm.wasm,node_modules/html5-qrcode/**}"
+      "includeFiles": "{public/**,node_modules/html5-qrcode/**,node_modules/libsql/**,node_modules/@libsql/linux-x64-gnu/**}"
     }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }]

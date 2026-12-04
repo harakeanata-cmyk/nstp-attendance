@@ -1381,7 +1381,7 @@ async function renderRoster(main) {
     </section>` : "";
   const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
-    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div></div>
+    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div>${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">Import students</button>` : ""}</div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
@@ -1457,6 +1457,7 @@ async function renderRoster(main) {
   });
   bindStudentReportLinks(main);
   if (admin) bindUserManagement(main, users, sections, () => renderRoster(main));
+  document.getElementById("import-students")?.addEventListener("click", () => openStudentImport(sections, () => renderRoster(main)));
   document.querySelectorAll("[data-student-number]").forEach((button) => button.addEventListener("click", async () => {
     const value = window.prompt(`School ID number for ${button.dataset.studentName}.
 This is the number under the barcode on the school ID card. Leave it empty to remove it.`, button.dataset.currentNumber);
@@ -2320,6 +2321,317 @@ function bindUserManagement(main, users, sections, rerender) {
       }
     });
   }));
+}
+
+// ---------- Student import (CSV or Excel) ----------
+
+function parseCsvText(text) {
+  const source = text.replace(/^﻿/, "");
+  const firstLine = source.split(/\r?\n/, 1)[0] || "";
+  const delimiter = [",", ";", "\t"].reduce((best, candidate) =>
+    firstLine.split(candidate).length > firstLine.split(best).length ? candidate : best, ",");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (quoted) {
+      if (character === '"' && source[index + 1] === '"') {
+        cell += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        cell += character;
+      }
+    } else if (character === '"' && cell === "") {
+      quoted = true;
+    } else if (character === delimiter) {
+      row.push(cell);
+      cell = "";
+    } else if (character === "\n" || character === "\r") {
+      if (character === "\r" && source[index + 1] === "\n") index += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  if (cell !== "" || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+// Reads the first worksheet of an .xlsx file (a ZIP of XML files) using the browser's own decompression.
+async function parseXlsx(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let end = -1;
+  for (let index = bytes.length - 22; index >= Math.max(0, bytes.length - 65557); index -= 1) {
+    if (view.getUint32(index, true) === 0x06054b50) { end = index; break; }
+  }
+  if (end < 0) throw new Error("This Excel file could not be read. Save it again as .xlsx or .csv.");
+  const entries = new Map();
+  let offset = view.getUint32(end + 16, true);
+  const count = view.getUint16(end + 10, true);
+  const decoder = new TextDecoder();
+  for (let entry = 0; entry < count; entry += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const size = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    entries.set(name, { method, size, localOffset });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  const readEntry = async (name) => {
+    const entry = entries.get(name);
+    if (!entry) return null;
+    const start = entry.localOffset + 30 + view.getUint16(entry.localOffset + 26, true) + view.getUint16(entry.localOffset + 28, true);
+    const data = bytes.subarray(start, start + entry.size);
+    if (entry.method === 0) return decoder.decode(data);
+    if (entry.method !== 8 || typeof DecompressionStream === "undefined") {
+      throw new Error("This browser cannot open Excel files. Save the file as .csv and import that instead.");
+    }
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return await new Response(stream).text();
+  };
+  const xml = (text) => new DOMParser().parseFromString(text, "application/xml");
+  const workbook = await readEntry("xl/workbook.xml");
+  if (!workbook) throw new Error("This is not an Excel .xlsx file. Save it as .xlsx or .csv.");
+  const firstSheet = xml(workbook).getElementsByTagName("sheet")[0];
+  const relationId = firstSheet?.getAttribute("r:id") ||
+    firstSheet?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+  let sheetPath = "xl/worksheets/sheet1.xml";
+  const relations = await readEntry("xl/_rels/workbook.xml.rels");
+  if (relations && relationId) {
+    const target = [...xml(relations).getElementsByTagName("Relationship")].find((item) => item.getAttribute("Id") === relationId)?.getAttribute("Target");
+    if (target) sheetPath = target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`;
+  }
+  const sharedText = await readEntry("xl/sharedStrings.xml");
+  const shared = sharedText
+    ? [...xml(sharedText).getElementsByTagName("si")].map((item) => [...item.getElementsByTagName("t")].map((part) => part.textContent).join(""))
+    : [];
+  const sheet = await readEntry(sheetPath);
+  if (!sheet) throw new Error("The first worksheet could not be found in this Excel file.");
+  const columnIndex = (reference) => {
+    const letters = (reference.match(/^[A-Z]+/) || ["A"])[0];
+    return [...letters].reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0) - 1;
+  };
+  return [...xml(sheet).getElementsByTagName("row")].map((rowElement) => {
+    const row = [];
+    [...rowElement.getElementsByTagName("c")].forEach((cellElement, position) => {
+      const reference = cellElement.getAttribute("r");
+      const column = reference ? columnIndex(reference) : position;
+      const type = cellElement.getAttribute("t");
+      const value = cellElement.getElementsByTagName("v")[0]?.textContent ?? "";
+      row[column] = type === "s" ? shared[Number(value)] ?? ""
+        : type === "inlineStr" ? [...cellElement.getElementsByTagName("t")].map((part) => part.textContent).join("")
+          : type === "b" ? (value === "1" ? "TRUE" : "FALSE")
+            : value;
+    });
+    return Array.from(row, (cell) => cell ?? "");
+  });
+}
+
+const importColumnNames = {
+  lastName: ["lastname", "surname", "familyname", "last"],
+  firstName: ["firstname", "givenname", "first"],
+  middleName: ["middlename", "middleinitial", "mi", "middle"],
+  suffix: ["suffix", "extension", "ext", "nameextension", "extname"],
+  fullName: ["name", "fullname", "studentname", "completename"],
+  email: ["email", "institutionalemail", "emailaddress", "schoolemail", "username", "institutionalemailaddress"],
+  program: ["program", "nstpprogram", "component", "nstpcomponent", "programcomponent"],
+  section: ["section", "sectionname", "class", "block"],
+  studentNumber: ["schoolid", "schoolidnumber", "studentnumber", "studentid", "studentidnumber", "idnumber", "idno", "id"],
+  password: ["password", "initialpassword", "temporarypassword"]
+};
+
+function studentRowsFromTable(table) {
+  const nonEmpty = table.filter((row) => row.some((cell) => String(cell).trim()));
+  if (nonEmpty.length < 2) throw new Error("The file needs a header row and at least one student row.");
+  const headerIndex = table.indexOf(nonEmpty[0]);
+  const headers = nonEmpty[0].map((cell) => String(cell).toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const columns = {};
+  for (const [field, names] of Object.entries(importColumnNames)) {
+    const index = headers.findIndex((header) => names.includes(header));
+    if (index >= 0) columns[field] = index;
+  }
+  const hasSplitName = columns.lastName !== undefined && columns.firstName !== undefined;
+  if (!hasSplitName && columns.fullName === undefined) {
+    throw new Error("The file needs Last name and First name columns (or one Name column written as \"Last, First Middle\").");
+  }
+  if (columns.email === undefined) throw new Error("The file needs an Email column with each student's institutional email.");
+  const value = (row, field) => columns[field] === undefined ? "" : String(row[columns[field]] ?? "").trim();
+  const students = [];
+  table.forEach((row, index) => {
+    if (index <= headerIndex || !row.some((cell) => String(cell).trim())) return;
+    let lastName = value(row, "lastName");
+    let firstName = value(row, "firstName");
+    let middleName = value(row, "middleName");
+    if (!hasSplitName) {
+      const name = value(row, "fullName").replace(/\s+/g, " ");
+      if (name.includes(",")) {
+        lastName = name.slice(0, name.indexOf(",")).trim();
+        firstName = name.slice(name.indexOf(",") + 1).trim();
+      } else {
+        const words = name.split(" ");
+        lastName = words.length > 1 ? words.pop() : "";
+        firstName = words.join(" ");
+      }
+    }
+    students.push({
+      line: index + 1,
+      lastName,
+      firstName,
+      middleName,
+      suffix: value(row, "suffix"),
+      email: value(row, "email"),
+      program: value(row, "program"),
+      section: value(row, "section"),
+      studentNumber: value(row, "studentNumber"),
+      password: value(row, "password")
+    });
+  });
+  return { students, columns: Object.keys(columns) };
+}
+
+async function readStudentFile(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".xls")) throw new Error("Old .xls files are not supported. In Excel, use Save As and choose .xlsx or .csv.");
+  if (file.size > 5 * 1024 * 1024) throw new Error("The file is larger than 5 MB. Split it into smaller files.");
+  const table = name.endsWith(".xlsx") ? await parseXlsx(await file.arrayBuffer()) : parseCsvText(await file.text());
+  return studentRowsFromTable(table);
+}
+
+function openStudentImport(sections, onDone) {
+  const root = document.createElement("div");
+  root.className = "modal-backdrop";
+  root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
+    <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
+    <details class="import-help"><summary>Which columns does the file need?</summary>
+      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Password.</p>
+      <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
+      <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
+    </details>
+    <div class="field-row">
+      <label class="field">Student file (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>
+      <label class="field">Section for rows without one<select data-import-section><option value="">None: the file has a Section column</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
+    </div>
+    <div class="field-row">
+      <label class="field">Program for rows without one<select data-import-program><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
+      <label class="checkbox-line import-create-sections"><input type="checkbox" data-import-create-sections> Create sections from the file that do not exist yet</label>
+    </div>
+    <div class="form-error" role="alert" data-import-error></div>
+    <div data-import-preview></div>
+  </section>`;
+  document.body.appendChild(root);
+  let students = [];
+  let finished = false;
+  const errorBox = root.querySelector("[data-import-error]");
+  const preview = root.querySelector("[data-import-preview]");
+  const previousFocus = document.activeElement;
+  const close = () => {
+    root.remove();
+    document.removeEventListener("keydown", handleKeydown);
+    if (finished) onDone();
+    else if (previousFocus?.isConnected) previousFocus.focus();
+  };
+  const handleKeydown = (event) => {
+    if (event.key === "Escape") close();
+  };
+  document.addEventListener("keydown", handleKeydown);
+  root.addEventListener("click", (event) => {
+    if (event.target === root || event.target.closest("[data-close-import]")) close();
+  });
+  root.querySelector("[data-import-template]").addEventListener("click", () => downloadCsv("student-import-template.csv", [
+    ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Section", "School ID", "Password"],
+    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", sections[0]?.name || "Section A", "2023660", ""],
+    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", sections[0]?.name || "Section A", "2023661", ""]
+  ]));
+  const options = () => ({
+    defaultSection: root.querySelector("[data-import-section]").value,
+    defaultProgram: root.querySelector("[data-import-program]").value,
+    createSections: root.querySelector("[data-import-create-sections]").checked
+  });
+  const statusBadge = (item) => {
+    const labels = { ready: ["Ready", "submitted"], created: ["Created", "submitted"], skipped: ["Skipped", "not-yet"], error: ["Problem", "absent"] };
+    const [label, tone] = labels[item.status] || [item.status, ""];
+    return `<span class="badge ${tone}">${label}</span>${item.newSection && item.status !== "error" ? ` <span class="badge late">New section</span>` : ""}`;
+  };
+  const resultTable = (results, showPasswords) => `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Program</th><th>Section</th><th>School ID</th><th>Status</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${results.map((item) => `<tr>
+      <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml(item.program || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td>
+      <td>${statusBadge(item)}${item.message ? `<div class="small-note">${escapeHtml(item.message)}</div>` : ""}</td>
+      ${showPasswords ? `<td class="file-name">${item.generatedPassword ? `<code>${escapeHtml(item.generatedPassword)}</code>` : item.status === "created" ? "From file" : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+  const runPreview = async () => {
+    errorBox.textContent = "";
+    if (!students.length) return;
+    preview.innerHTML = `<div class="loading">Checking ${students.length} row${students.length === 1 ? "" : "s"}…</div>`;
+    try {
+      const data = await request("/api/users/import", { method: "POST", body: { students, dryRun: true, ...options() } });
+      const { ready, skipped, errors, newSections } = data.summary;
+      preview.innerHTML = `<div class="import-summary"><span class="badge submitted">${ready} ready</span><span class="badge not-yet">${skipped} already exist</span><span class="badge absent">${errors} with problems</span>${newSections.length ? `<span class="badge late">${newSections.length} new section${newSections.length === 1 ? "" : "s"}</span>` : ""}</div>
+        ${errors ? `<p class="subtle">Rows with problems are left out. Fix them in the file and choose it again, or import the ready rows now.</p>` : ""}
+        ${resultTable(data.results, false)}
+        <div class="modal-actions import-actions"><button class="btn btn-primary" type="button" data-import-run ${ready ? "" : "disabled"}>Import ${ready} student${ready === 1 ? "" : "s"}</button></div>`;
+      preview.querySelector("[data-import-run]").addEventListener("click", runImport);
+    } catch (error) {
+      preview.innerHTML = "";
+      errorBox.textContent = errorText(error);
+    }
+  };
+  const runImport = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Importing…";
+    errorBox.textContent = "";
+    try {
+      const data = await request("/api/users/import", { method: "POST", body: { students, dryRun: false, ...options() } });
+      finished = true;
+      const created = data.results.filter((item) => item.status === "created");
+      const generated = created.filter((item) => item.generatedPassword);
+      const { skipped, errors } = data.summary;
+      root.querySelectorAll(".field-row, .import-help").forEach((element) => element.classList.add("hidden"));
+      preview.innerHTML = `<div class="import-done"><strong>Imported ${created.length} student${created.length === 1 ? "" : "s"}.</strong> ${skipped ? `${skipped} skipped because they already exist. ` : ""}${errors ? `${errors} row${errors === 1 ? "" : "s"} with problems ${errors === 1 ? "was" : "were"} not imported.` : ""}</div>
+        ${generated.length ? `<p class="subtle">${generated.length} student${generated.length === 1 ? "" : "s"} received a generated password. Download the list now and share each password privately: it is not shown again.</p><button class="btn btn-primary btn-small" type="button" data-import-passwords>Download passwords (CSV)</button>` : ""}
+        ${resultTable(data.results, generated.length > 0)}
+        <div class="modal-actions import-actions"><button class="btn btn-secondary" type="button" data-close-import>Done</button></div>`;
+      preview.querySelector("[data-import-passwords]")?.addEventListener("click", () => downloadCsv("imported-student-passwords.csv", [
+        ["Name", "Email", "School ID", "Section", "Program", "Password"],
+        ...generated.map((item) => [item.fullName, item.email, item.studentNumber, item.section, item.program, item.generatedPassword])
+      ]));
+      showToast(`Imported ${created.length} student${created.length === 1 ? "" : "s"}.`);
+    } catch (error) {
+      errorBox.textContent = errorText(error);
+      button.disabled = false;
+      button.textContent = "Try the import again";
+    }
+  };
+  root.querySelector("[data-import-file]").addEventListener("change", async (event) => {
+    const file = event.currentTarget.files[0];
+    students = [];
+    preview.innerHTML = "";
+    errorBox.textContent = "";
+    if (!file) return;
+    try {
+      students = (await readStudentFile(file)).students;
+      if (!students.length) throw new Error("No student rows were found under the header row.");
+      await runPreview();
+    } catch (error) {
+      errorBox.textContent = errorText(error);
+    }
+  });
+  ["[data-import-section]", "[data-import-program]", "[data-import-create-sections]"].forEach((selector) =>
+    root.querySelector(selector).addEventListener("change", runPreview));
+  root.querySelector("[data-import-file]").focus();
 }
 
 // On small screens tables are shown as stacked cards (see style.css), so each cell carries its

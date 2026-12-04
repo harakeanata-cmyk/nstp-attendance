@@ -345,6 +345,18 @@ tbody tr:last-child td { border-bottom: 0; }
 .file-name, .audit-details { overflow-wrap: anywhere; }
 .small-note { margin-top: 4px; font-size: 10px; }
 .audit-more { justify-content: center; margin-top: 12px; }
+/* Student import */
+.import-modal { width: min(100%, 1040px); }
+.import-modal p.subtle { margin: 6px 0 10px; font-size: 12px; }
+.import-help { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #f7f9f7; font-size: 12px; }
+.import-help summary { color: var(--green-dark); font-weight: 700; cursor: pointer; }
+.import-help p { margin: 8px 0; color: var(--muted); line-height: 1.55; }
+.import-create-sections { align-self: center; margin: 8px 0 0; }
+.import-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.import-table { max-height: min(50vh, 460px); overflow: auto; }
+.import-actions { margin-top: 12px; justify-content: flex-end; }
+.import-done { margin: 4px 0 10px; padding: 11px 12px; border-radius: 8px; color: var(--green-dark); background: var(--green-light); font-size: 12px; }
+.import-table code { font-size: 12px; }
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 190px minmax(0, 1fr); gap: 24px; }
 }

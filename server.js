@@ -373,7 +373,9 @@ const postgresSchema = `
 `;
 
 app.disable("x-powered-by");
-app.use(express.json({ limit: "64kb" }));
+const parseSmallJson = express.json({ limit: "64kb" });
+const parseImportJson = express.json({ limit: "3mb" });
+app.use((req, res, next) => (req.path === "/api/users/import" ? parseImportJson : parseSmallJson)(req, res, next));
 app.use("/vendor", express.static(path.join(__dirname, "node_modules", "html5-qrcode")));
 
 const allowedUploads = new Map([
@@ -399,6 +401,19 @@ const upload = multer({
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
   return `${salt}:${hash}`;
+}
+
+// Same format as hashPassword, without blocking the server while many passwords are hashed.
+function hashPasswordAsync(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (error, key) => (error ? reject(error) : resolve(`${salt}:${key.toString("hex")}`)));
+  });
+}
+
+function generatePassword(length = 12) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  return Array.from({ length }, () => alphabet[crypto.randomInt(alphabet.length)]).join("");
 }
 
 function verifyPassword(password, stored) {
@@ -1328,6 +1343,154 @@ app.patch("/api/users/:id/section", requireAdmin, async (req, res) => {
     details: unassign ? target.full_name : `${target.full_name} → ${section.name}`
   };
   res.json({ ok: true });
+});
+
+// ---------- Student import (admin) ----------
+const maxImportRows = 1000;
+
+function normalizeProgramName(value) {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!text) return "";
+  if (text === "cwts" || text.startsWith("civic")) return "CWTS";
+  if (text === "lts" || text.startsWith("literacy")) return "LTS";
+  return null;
+}
+
+function importText(value, max = 300) {
+  if (value === undefined || value === null) return "";
+  return String(value).trim().slice(0, max);
+}
+
+// Checks every row first. With dryRun the result is a preview; otherwise valid rows are created
+// and rows with problems are reported and left out.
+app.post("/api/users/import", requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const rows = Array.isArray(body.students) ? body.students : [];
+  if (!rows.length) return res.status(400).json({ error: "The file has no student rows." });
+  if (rows.length > maxImportRows) {
+    return res.status(400).json({ error: `Import up to ${maxImportRows.toLocaleString("en-US")} students at a time. Split the file and import each part.` });
+  }
+  const dryRun = body.dryRun === true;
+  const createSections = body.createSections === true;
+  const defaultSection = importText(body.defaultSection, 80);
+  const defaultProgram = normalizeProgramName(body.defaultProgram) || "CWTS";
+
+  const sectionsByName = new Map((await db.prepare("SELECT id, name FROM sections").all())
+    .map((section) => [section.name.trim().toLowerCase(), section]));
+  const usedEmails = new Set((await db.prepare("SELECT LOWER(username) AS username FROM users").all()).map((user) => user.username));
+  const usedNumbers = new Set((await db.prepare("SELECT student_number FROM users WHERE student_number IS NOT NULL").all())
+    .map((user) => user.student_number));
+  const fileEmails = new Set();
+  const fileNumbers = new Set();
+  const newSections = new Map();
+
+  const results = rows.map((raw, index) => {
+    const row = raw && typeof raw === "object" ? raw : {};
+    const parts = {
+      lastName: importText(row.lastName, 80),
+      firstName: importText(row.firstName, 80),
+      middleName: importText(row.middleName, 80),
+      suffix: importText(row.suffix, 20)
+    };
+    const fullName = fullNameFromParts(parts);
+    const email = normalizeInstitutionalEmail(importText(row.email, 254));
+    const programValue = normalizeProgramName(importText(row.program, 60));
+    const program = programValue === "" ? defaultProgram : programValue;
+    const sectionName = importText(row.section, 80) || defaultSection;
+    const studentNumber = normalizeStudentNumber(importText(row.studentNumber, 60));
+    const password = typeof row.password === "string" ? row.password.trim() : "";
+    const result = {
+      line: Number.isInteger(row.line) ? row.line : index + 2,
+      fullName,
+      email,
+      program: program || importText(row.program, 60),
+      section: sectionName,
+      studentNumber: studentNumber || importText(row.studentNumber, 60),
+      status: "ready",
+      message: ""
+    };
+    const fail = (message, status = "error") => Object.assign(result, { status, message });
+    if (!parts.lastName || !parts.firstName) return fail("Last name and first name are required.");
+    if (!validName(fullName) || !validNameParts(parts)) return fail("The name is too short or too long.");
+    if (!email) return fail("Institutional email is missing.");
+    if (!validInstitutionalEmail(email)) return fail("The institutional email is not valid.");
+    if (usedEmails.has(email)) return fail("An account with this email already exists.", "skipped");
+    if (fileEmails.has(email)) return fail("This email appears more than once in the file.");
+    if (!program) return fail("Program must be CWTS or LTS.");
+    if (studentNumber === false) return fail(studentNumberRule);
+    if (studentNumber && (usedNumbers.has(studentNumber) || fileNumbers.has(studentNumber))) {
+      return fail("This school ID number is already used by another student.");
+    }
+    if (password && !validPassword(password)) return fail("A password in the file must be at least 10 characters.");
+    if (!sectionName) return fail("Section is missing. Add a Section column or choose a default section.");
+    if (!sectionsByName.has(sectionName.toLowerCase())) {
+      if (!createSections) return fail(`Section "${sectionName}" does not exist.`);
+      newSections.set(sectionName.toLowerCase(), sectionName);
+      result.newSection = true;
+    }
+    fileEmails.add(email);
+    if (studentNumber) fileNumbers.add(studentNumber);
+    result.studentNumber = studentNumber || "";
+    result.parts = parts;
+    result.password = password;
+    return result;
+  });
+
+  const summary = () => ({
+    ready: results.filter((item) => item.status === "ready").length,
+    created: results.filter((item) => item.status === "created").length,
+    skipped: results.filter((item) => item.status === "skipped").length,
+    errors: results.filter((item) => item.status === "error").length,
+    newSections: [...newSections.values()]
+  });
+  const publicResult = ({ parts, password, ...item }) => item;
+  if (dryRun) return res.json({ dryRun: true, summary: summary(), results: results.map(publicResult) });
+
+  const toCreate = results.filter((item) => item.status === "ready");
+  for (let start = 0; start < toCreate.length; start += 8) {
+    await Promise.all(toCreate.slice(start, start + 8).map(async (item) => {
+      if (!item.password) {
+        item.password = generatePassword();
+        item.generatedPassword = item.password;
+      }
+      item.passwordHash = await hashPasswordAsync(item.password);
+    }));
+  }
+  await db.transaction(async () => {
+    for (const name of newSections.values()) {
+      await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run(name);
+    }
+    const sectionIds = new Map((await db.prepare("SELECT id, name FROM sections").all())
+      .map((section) => [section.name.trim().toLowerCase(), section.id]));
+    // 50 students per statement keeps large imports well within Vercel's time limit.
+    for (let start = 0; start < toCreate.length; start += 50) {
+      const batch = toCreate.slice(start, start + 50);
+      const createdAt = databaseTimestamp();
+      const inserted = await db.prepare(`
+        INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, student_number, created_at)
+        VALUES ${batch.map(() => "(?, ?, ?, 'student', ?, ?, ?, ?, ?)").join(", ")}
+        ON CONFLICT DO NOTHING
+        RETURNING username
+      `).all(...batch.flatMap((item) => [item.email, item.fullName, item.passwordHash, item.program,
+        sectionIds.get(item.section.toLowerCase()), crypto.randomBytes(24).toString("base64url"), item.studentNumber || null, createdAt]));
+      const createdEmails = new Set(inserted.map((row) => row.username));
+      for (const item of batch) {
+        Object.assign(item, createdEmails.has(item.email)
+          ? { status: "created" }
+          : { status: "skipped", message: "An account with this email or school ID was created at the same time.", generatedPassword: undefined });
+      }
+    }
+  });
+  const totals = summary();
+  req.audit = {
+    action: "Imported students",
+    details: `${totals.created} created, ${totals.skipped} skipped, ${totals.errors} with problems${totals.newSections.length ? `; new sections: ${totals.newSections.join(", ")}` : ""}`
+  };
+  res.json({
+    dryRun: false,
+    summary: totals,
+    results: results.map(({ passwordHash, ...item }) => publicResult(item))
+  });
 });
 
 // ---------- User management (admin) ----------

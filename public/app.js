@@ -11,6 +11,7 @@ const state = {
   studentReportTrigger: null,
   scanner: null,
   demoAccountsAvailable: {},
+  storageWarning: "",
   demoSessionRole: ""
 };
 
@@ -55,7 +56,19 @@ async function request(url, options = {}) {
   if (options.method && options.method !== "GET" && state.csrfToken) {
     headers["X-CSRF-Token"] = state.csrfToken;
   }
-  const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
+  // Never leave the page waiting forever on a stalled connection; uploads get longer on slow networks.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.body instanceof FormData ? 120000 : 30000);
+  let response;
+  try {
+    response = await fetch(url, { ...options, headers, credentials: "same-origin", signal: controller.signal });
+  } catch (error) {
+    throw new Error(error.name === "AbortError"
+      ? "The server took too long to respond. Check your connection and try again."
+      : "Unable to reach the server. Check your connection and try again.");
+  } finally {
+    clearTimeout(timeout);
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const failure = new Error(data.error || "Request failed. Please try again.");
@@ -136,6 +149,7 @@ async function boot() {
     }
     const setup = await request("/api/setup");
     state.demoAccountsAvailable = setup.demoAccountsAvailable || {};
+    state.storageWarning = setup.storageWarning || "";
     if (setup.setupRequired) return renderSetup();
     const navigation = performance.getEntriesByType("navigation")[0];
     if (navigation && navigation.type === "back_forward") {
@@ -143,12 +157,19 @@ async function boot() {
       return;
     }
     if (sessionStorage.getItem("nstp-require-login") === "true") return renderLogin();
+    const signInPending = sessionStorage.getItem("nstp-signin-pending") === "true";
+    sessionStorage.removeItem("nstp-signin-pending");
     let data;
     try {
       data = await request("/api/me");
     } catch (error) {
-      if (error.status === 401) return renderLogin();
-      throw error;
+      if (error.status !== 401) throw error;
+      renderLogin();
+      if (signInPending) {
+        document.getElementById("demo-login-error").textContent =
+          "You were signed in, but the server could not keep the session. Please try again.";
+      }
+      return;
     }
     const previousUserId = sessionStorage.getItem("nstp-user-id");
     if (previousUserId && previousUserId !== String(data.user.id)) {
@@ -289,6 +310,7 @@ function renderLogin() {
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">NSTP ATTENDANCE</div>
         <h1>Welcome</h1>
+        ${state.storageWarning ? `<div class="storage-warning" role="status">${escapeHtml(state.storageWarning)}</div>` : ""}
         <form id="login-form">
           <div class="field"><label for="login-username">Institutional email</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
@@ -310,6 +332,7 @@ function renderLogin() {
       sessionStorage.removeItem("nstp-require-login");
       sessionStorage.removeItem("demo-session");
       sessionStorage.removeItem("demo-session-role");
+      sessionStorage.setItem("nstp-signin-pending", "true");
       reloadApp();
     } catch (failure) {
       error.textContent = errorText(failure);
@@ -325,6 +348,7 @@ function renderLogin() {
       sessionStorage.removeItem("nstp-require-login");
       sessionStorage.removeItem("demo-session");
       sessionStorage.setItem("demo-session-role", button.dataset.demoRole);
+      sessionStorage.setItem("nstp-signin-pending", "true");
       reloadApp();
     } catch (failure) {
       buttons.forEach((item) => { item.disabled = false; });
@@ -1770,5 +1794,27 @@ async function showStudentSubmissionHistory(id, title) {
     root.querySelector(".loading").textContent = errorText(error);
   }
 }
+
+// On small screens tables are shown as stacked cards (see style.css), so each cell carries its
+// column name. Tables are re-rendered often, so label any new rows as they appear.
+function labelTableCells(root) {
+  root.querySelectorAll("table").forEach((table) => {
+    const headings = [...table.querySelectorAll("thead th")].map((heading) => heading.textContent.trim());
+    table.querySelectorAll("tbody tr").forEach((row) => {
+      [...row.children].forEach((cell, index) => {
+        if (headings[index] && cell.dataset.label !== headings[index]) cell.dataset.label = headings[index];
+      });
+    });
+  });
+}
+
+let tableLabelFrame = 0;
+new MutationObserver(() => {
+  if (tableLabelFrame) return;
+  tableLabelFrame = requestAnimationFrame(() => {
+    tableLabelFrame = 0;
+    labelTableCells(document.body);
+  });
+}).observe(document.body, { childList: true, subtree: true });
 
 boot();

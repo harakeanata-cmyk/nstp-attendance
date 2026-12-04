@@ -34,9 +34,23 @@ fs.mkdirSync(dataDirectory, { recursive: true });
 const databasePath = path.join(dataDirectory, "attendance.sqlite");
 const uploadDirectory = path.join(dataDirectory, "uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
-// Turso (libSQL) when TURSO_DATABASE_URL is set, as on Vercel, so every server instance shares one
-// database. Otherwise the app uses the local SQLite file in DATA_DIR.
-const databaseUrl = process.env.TURSO_DATABASE_URL || `file:${databasePath.replace(/\\/g, "/")}`;
+// Turso (libSQL) settings, as on Vercel, so every server instance shares one database. Vercel's Turso
+// integration can add a custom prefix to the variable names, e.g. STORAGE_TURSO_DATABASE_URL.
+function findSharedDatabaseSettings(env = process.env) {
+  const urlKey = (env.TURSO_DATABASE_URL && "TURSO_DATABASE_URL") ||
+    Object.keys(env).sort().find((key) => key.endsWith("_TURSO_DATABASE_URL") && env[key]) ||
+    (env.LIBSQL_URL && "LIBSQL_URL");
+  if (!urlKey) return null;
+  const prefix = urlKey.endsWith("TURSO_DATABASE_URL") ? urlKey.slice(0, -"TURSO_DATABASE_URL".length) : "";
+  const tokenKey = [`${prefix}TURSO_AUTH_TOKEN`, "TURSO_AUTH_TOKEN", "LIBSQL_AUTH_TOKEN"].find((key) => env[key]);
+  return { url: env[urlKey], authToken: tokenKey ? env[tokenKey] : undefined, source: urlKey };
+}
+
+const sharedDatabase = findSharedDatabaseSettings();
+// Without a shared database, each Vercel instance has its own temporary copy: sign-ins and changes
+// made on one instance are unknown to the others.
+const temporaryStorage = Boolean(process.env.VERCEL) && !sharedDatabase;
+const databaseUrl = sharedDatabase?.url || `file:${databasePath.replace(/\\/g, "/")}`;
 let client;
 const activeTransaction = new AsyncLocalStorage();
 
@@ -460,7 +474,10 @@ app.use("/api", async (req, res, next) => {
 app.get("/api/setup", async (req, res) => {
   res.json({
     setupRequired: (await db.prepare("SELECT COUNT(*) AS count FROM users").get()).count === 0,
-    demoAccountsAvailable: await getDemoAccountsAvailable()
+    demoAccountsAvailable: await getDemoAccountsAvailable(),
+    storageWarning: temporaryStorage
+      ? "This online demo is not connected to its database yet, so sign-ins may not stay active and changes may not be saved. The administrator needs to connect Turso in Vercel and redeploy."
+      : null
   });
 });
 
@@ -1895,7 +1912,12 @@ app.use((error, req, res, next) => {
 });
 
 async function initialize() {
-  client = createClient({ url: databaseUrl, authToken: process.env.TURSO_AUTH_TOKEN });
+  if (temporaryStorage) {
+    console.error("No shared database is configured (TURSO_DATABASE_URL), so sign-ins will not persist across Vercel instances.");
+  } else {
+    console.log(`Database: ${sharedDatabase ? `Turso (${sharedDatabase.source})` : databasePath}`);
+  }
+  client = createClient({ url: databaseUrl, authToken: sharedDatabase?.authToken });
   await client.execute("PRAGMA foreign_keys = ON");
   await client.executeMultiple(schema);
   const userColumns = await tableColumnNames("users");

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14261f">
   <title>NSTP Attendance</title>
   <link rel="stylesheet" href="/style.css">
@@ -11,7 +11,21 @@
 </head>
 <body>
   <main id="app" class="app-shell">
-    <div class="loading">Loading attendance portal…</div>
+    <div class="loading" role="status">
+      <span class="loading-spinner" aria-hidden="true"></span>
+      <p>Loading attendance portal…</p>
+      <div id="loading-help" class="loading-help hidden">
+        <p>This is taking longer than usual. Check your internet connection.</p>
+        <button class="btn btn-primary" type="button" onclick="window.location.reload()">Reload</button>
+      </div>
+    </div>
   </main>
+  <script>
+    // If the app script itself never loads (for example on a dropped connection), offer a way out.
+    setTimeout(function () {
+      var help = document.getElementById("loading-help");
+      if (help) help.classList.remove("hidden");
+    }, 15000);
+  </script>
 </body>
 </html>

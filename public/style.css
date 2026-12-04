@@ -544,3 +544,10 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .sheet-import-block td:nth-child(6) { min-width: 120px; }
 .sheet-import-block td:nth-child(3), .sheet-import-block td:first-child { white-space: nowrap; }
 .program-filters .search-field { width: min(100%, 220px); }
+.program-group-row td { padding: 9px 11px; color: var(--ink); background: var(--surface-soft); font-size: 11px; }
+.program-group-row .badge { vertical-align: 1px; }
+@media (max-width: 640px) {
+  .table-wrap tr.program-group-row { padding: 2px 12px; background: var(--surface-soft); }
+  .table-wrap tr.program-group-row td { justify-content: flex-start; text-align: left; background: transparent; }
+  .table-wrap tr.program-group-row td::before { display: none; }
+}

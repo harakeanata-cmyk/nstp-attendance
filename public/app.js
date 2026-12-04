@@ -2463,7 +2463,7 @@ function sheetDateLabel(date) {
 }
 
 // One worksheet for a section, laid out like the printed NSTP attendance sheet.
-function attendanceSheet({ sectionName, facilitators, date, students, times }) {
+function attendanceSheet({ sectionName, program, facilitators, date, students, times }) {
   const section = /section/i.test(sectionName) ? sectionName : `Section ${sectionName}`;
   const title = `${section} FACILITATOR (${facilitators.length ? facilitators.join(" / ") : "NOT ASSIGNED"})`.toUpperCase();
   const blank = (style) => ({ value: "", style });
@@ -2487,7 +2487,8 @@ function attendanceSheet({ sectionName, facilitators, date, students, times }) {
       };
     })
   ];
-  return { name: section, widths: [5, 42, 14, 5, 10, 32, 14, 14], merges: ["B1:F1", "B2:H2"], rows };
+  const tab = program ? `${section.slice(0, 31 - program.length - 3).trim()} - ${program}` : section;
+  return { name: tab, widths: [5, 42, 14, 5, 10, 32, 14, 14], merges: ["B1:F1", "B2:H2"], rows };
 }
 
 function downloadBlob(fileName, blob) {
@@ -2527,11 +2528,23 @@ async function renderPrograms(main) {
       <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
     </div>
-    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, program, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
+    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS and LTS are never mixed) with its facilitator, the date, and each student's course, year, program, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
       <button class="btn btn-primary btn-small program-sheet-all" type="button">Download attendance sheet</button></div>
       <div id="program-list"></div></section>`;
   let filtered = [];
+  const programOrder = (student) => (student.program || "CWTS") === "CWTS" ? 0 : 1;
+  const groupKey = (student) => `${student.section_name || "No section"} ${student.program || "CWTS"}`;
+  const groupStudents = (list) => {
+    const groups = new Map();
+    [...list].sort((a, b) => (a.section_name || "~").localeCompare(b.section_name || "~") || programOrder(a) - programOrder(b) ||
+      sheetStudentName(a).localeCompare(sheetStudentName(b))).forEach((student) => {
+      const key = groupKey(student);
+      if (!groups.has(key)) groups.set(key, { sectionName: student.section_name || "No section", program: student.program || "CWTS", students: [] });
+      groups.get(key).students.push(student);
+    });
+    return [...groups.values()];
+  };
   const choice = () => ({
     section: admin ? document.getElementById("program-section").value : "",
     program: document.getElementById("program-filter").value
@@ -2546,7 +2559,7 @@ async function renderPrograms(main) {
     document.getElementById("program-list-title").textContent = `${program || "CWTS and LTS"} · ${where}`;
     document.getElementById("program-list-count").textContent = `${program ? `${programNames[program]} · ` : ""}${filtered.length} student${filtered.length === 1 ? "" : "s"}`;
     document.getElementById("program-list").innerHTML = filtered.length
-      ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${filtered.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table class="program-table"><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${groupStudents(filtered).map((group) => `<tr class="program-group-row"><td colspan="8"><strong>${escapeHtml(group.sectionName)}</strong> · <span class="badge">${escapeHtml(group.program)}</span> · ${group.students.length} student${group.students.length === 1 ? "" : "s"}</td></tr>${group.students.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}`).join("")}</tbody></table></div>`
       : `<div class="empty">No ${program || ""} students${query || section || program ? " match these choices" : " yet"}.</div>`;
     main.querySelector(".program-sheet-all").disabled = !filtered.length;
   };
@@ -2568,18 +2581,13 @@ async function renderPrograms(main) {
       const times = new Map((attendance.students || [])
         .filter((row) => row.attendance !== "voided")
         .map((row) => [row.user_id, { in: row.check_in ? displayTime(row.check_in) : "", out: row.check_out ? displayTime(row.check_out) : "" }]));
-      const groups = new Map();
-      list.forEach((student) => {
-        const key = student.section_name || "No section";
-        groups.set(key, [...(groups.get(key) || []), student]);
-      });
-      const sheets = [...groups.keys()].sort((a, b) => a.localeCompare(b)).map((sectionName) => attendanceSheet({
-        sectionName, facilitators: facilitatorsBySection.get(sectionName) || [], date, students: groups.get(sectionName), times
+      const sheets = groupStudents(list).map((group) => attendanceSheet({
+        ...group, facilitators: facilitatorsBySection.get(group.sectionName) || [], date, times
       }));
       const sectionPart = section || (admin ? "" : state.user.sectionName || "");
       const parts = ["attendance-sheet", program ? program.toLowerCase() : "cwts-lts", sectionPart && sectionPart.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase(), date].filter(Boolean);
       downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook(sheets));
-      showToast(`Attendance sheet ready: ${list.length} student${list.length === 1 ? "" : "s"} in ${sheets.length} section${sheets.length === 1 ? "" : "s"}.`);
+      showToast(`Attendance sheet ready: ${list.length} student${list.length === 1 ? "" : "s"} on ${sheets.length} sheet${sheets.length === 1 ? "" : "s"} (one per section and program).`);
     } catch (error) {
       showToast(errorText(error), "bad");
     } finally {

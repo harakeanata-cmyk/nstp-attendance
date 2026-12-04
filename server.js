@@ -26,7 +26,9 @@ const firstSemesterStartDate = "2026-06-22";
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const timeZone = process.env.TIME_ZONE || "Asia/Manila";
-const dataDirectory = process.env.DATA_DIR || path.join(__dirname, "data");
+// Vercel functions can only write to /tmp, which is temporary: data is lost when an instance is recycled.
+const dataDirectory = process.env.DATA_DIR ||
+  (process.env.VERCEL ? path.join("/tmp", "nstp-data") : path.join(__dirname, "data"));
 fs.mkdirSync(dataDirectory, { recursive: true });
 const databasePath = path.join(dataDirectory, "attendance.sqlite");
 const uploadDirectory = path.join(dataDirectory, "uploads");
@@ -1896,7 +1898,7 @@ app.use((error, req, res, next) => {
   res.status(500).json({ error: "An unexpected server error occurred." });
 });
 
-async function start() {
+async function initialize() {
   const SQL = await initSqlJs({
     locateFile: (file) => path.join(__dirname, "node_modules", "sql.js", "dist", file)
   });
@@ -1987,12 +1989,23 @@ async function start() {
   }
   ensureDemoAccounts();
   persistDatabase();
-  app.listen(port, () => {
-    console.log(`NSTP Attendance running at http://localhost:${port} (${timeZone})`);
+}
+
+let readyPromise;
+function ready() {
+  readyPromise ||= initialize();
+  return readyPromise;
+}
+
+if (require.main === module) {
+  ready().then(() => {
+    app.listen(port, () => {
+      console.log(`NSTP Attendance running at http://localhost:${port} (${timeZone})`);
+    });
+  }).catch((error) => {
+    console.error("Unable to start NSTP Attendance:", error);
+    process.exitCode = 1;
   });
 }
 
-start().catch((error) => {
-  console.error("Unable to start NSTP Attendance:", error);
-  process.exitCode = 1;
-});
+module.exports = { app, ready };

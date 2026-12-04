@@ -77,7 +77,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--canvas); }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--canvas); transition: background-color .45s ease; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 .app-shell { min-height: 100vh; }
@@ -393,6 +393,15 @@ tbody tr:last-child td { border-bottom: 0; }
 .sk-line { height: 12px; }
 .sk-line.w30 { width: 30%; } .sk-line.w60 { width: 60%; } .sk-line.w80 { width: 80%; } .sk-line.w95 { width: 95%; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Signing out: the workspace fades away, then the login page fades in. */
+body.signing-out .app-shell { animation: portal-exit .36s cubic-bezier(.4, 0, .2, 1) forwards; pointer-events: none; }
+body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; pointer-events: none; }
+.auth-wrap.auth-enter { animation: fade-in .45s ease-out both; }
+.auth-wrap.auth-enter .auth-card { animation: auth-card-enter .55s cubic-bezier(.2, .7, .2, 1) .1s both; }
+.btn-spinner { display: inline-block; width: 12px; height: 12px; margin-right: 7px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: spin .7s linear infinite; }
+@keyframes portal-exit { to { opacity: 0; transform: scale(.985); filter: blur(2px); } }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes auth-card-enter { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes view-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }

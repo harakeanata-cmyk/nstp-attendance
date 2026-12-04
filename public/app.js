@@ -500,7 +500,28 @@ async function renderPortal() {
   await renderView();
 }
 
-async function signOut() {
+const reduceMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, reduceMotion() ? 0 : ms));
+
+async function signOut(values, form) {
+  const submit = form?.querySelector('button[type="submit"]');
+  const label = submit?.textContent;
+  if (submit) submit.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Logging out…`;
+  try {
+    await signOutRequest();
+  } catch (error) {
+    if (submit) submit.textContent = label;
+    throw error;
+  }
+  // The workspace fades away, then the login page fades in with its card rising into place.
+  document.body.classList.add("signing-out");
+  await pause(360);
+  renderLogin();
+  document.body.classList.remove("signing-out");
+  appRoot.querySelector(".auth-wrap")?.classList.add("auth-enter");
+}
+
+async function signOutRequest() {
   try {
     await releaseCameraScanner();
   } catch (error) {
@@ -517,7 +538,6 @@ async function signOut() {
   sessionStorage.removeItem("demo-session");
   sessionStorage.removeItem("demo-session-role");
   state.demoSessionRole = "";
-  renderLogin();
 }
 
 let viewRenderCount = 0;

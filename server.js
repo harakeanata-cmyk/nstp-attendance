@@ -600,7 +600,9 @@ function getDemoAccountsAvailable() {
 
 function ensureDemoAccounts() {
   if (!isDemoLoginEnabled()) return;
-  if (db.prepare("SELECT COUNT(*) AS count FROM users").get().count === 0) return;
+  // Locally, demo accounts wait until the first admin is set up. Vercel's demo starts from an
+  // empty temporary database on each fresh instance, so seed them right away to show the sign-in page.
+  if (!process.env.VERCEL && db.prepare("SELECT COUNT(*) AS count FROM users").get().count === 0) return;
 
   const sectionNeeded = ["student", "facilitator"].some((role) => {
     const account = demoAccounts[role];

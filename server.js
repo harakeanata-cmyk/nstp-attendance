@@ -164,6 +164,13 @@ const schema = `
     csrf_token TEXT NOT NULL,
     expires_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS mobile_scan_events (
+    event_id TEXT PRIMARY KEY,
+    scanner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS scanner_permissions (
     section_id INTEGER PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
     student_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -201,7 +208,7 @@ const postgresTables = [
   "sections", "users", "attendance", "attendance_void_requests", "session_schedules", "assignments",
   "submissions", "stored_files", "assignment_files", "submission_history", "submission_files",
   "excuse_requests", "excuse_files", "account_setup_tokens", "sessions", "scanner_permissions",
-  "audit_log", "archive_exports"
+  "audit_log", "archive_exports", "mobile_scan_events"
 ];
 const postgresSchema = `
   CREATE TABLE IF NOT EXISTS sections (
@@ -325,6 +332,13 @@ const postgresSchema = `
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     csrf_token TEXT NOT NULL,
     expires_at BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS mobile_scan_events (
+    event_id TEXT PRIMARY KEY,
+    scanner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS scanner_permissions (
     section_id INTEGER PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
@@ -523,17 +537,22 @@ function asyncRoute(handler) {
 
 app.use("/api", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
+  const bearer = req.path.startsWith("/mobile/")
+    ? (req.get("authorization") || "").match(/^Bearer ([A-Za-z0-9_-]+)$/)
+    : null;
   const cookie = req.headers.cookie || "";
   const match = cookie.match(/(?:^|;\s*)nstp_session=([^;]+)/);
-  if (!match) return next();
+  const sessionToken = bearer?.[1] || (match ? decodeURIComponent(match[1]) : null);
+  if (!sessionToken) return next();
   const session = await db.prepare(`
     SELECT sessions.csrf_token, users.id, users.username, users.full_name, users.role, users.program, users.section_id,
            sections.name AS section_name
     FROM sessions JOIN users ON users.id = sessions.user_id
     LEFT JOIN sections ON sections.id = users.section_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
-  `).get(tokenHash(decodeURIComponent(match[1])), Date.now());
+  `).get(tokenHash(sessionToken), Date.now());
   if (session) {
+    req.mobileBearer = Boolean(bearer);
     req.user = {
       id: session.id,
       username: session.username,
@@ -550,6 +569,11 @@ app.use("/api", async (req, res, next) => {
 
 function requireAuth(req, res, next) {
   if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  next();
+}
+
+function requireMobileBearer(req, res, next) {
+  if (!req.mobileBearer) return res.status(401).json({ error: "Mobile sign-in is required." });
   next();
 }
 
@@ -582,10 +606,11 @@ async function requireAttendanceScanner(req, res, next) {
 app.use("/api", async (req, res, next) => {
   if (req.method === "GET" || req.path === "/setup" || req.path === "/login" ||
       req.path === "/demo-login" || req.path === "/logout" || req.path === "/signup" ||
-      req.path === "/setup-password") {
+      req.path === "/setup-password" || req.path === "/mobile/login") {
     return next();
   }
   if (!req.user) return res.status(401).json({ error: "Please sign in." });
+  if (req.mobileBearer) return next();
   if (!req.csrfToken || req.get("x-csrf-token") !== req.csrfToken) {
     return res.status(403).json({ error: "Refresh the page and try again." });
   }
@@ -597,6 +622,7 @@ app.use("/api", async (req, res, next) => {
 const auditLabels = {
   "POST /api/setup": "Completed first-time setup",
   "POST /api/login": "Signed in",
+  "POST /api/mobile/logout": "Signed out of field scanner",
   "POST /api/demo-login": "Signed in with a demo account",
   "POST /api/logout": "Signed out",
   "POST /api/setup-password": "Set a password with a setup link",
@@ -726,6 +752,59 @@ app.post("/api/login", async (req, res) => {
   }
   await createSession(req, res, user.id);
   req.audit = { actor: { id: user.id, fullName: user.full_name, role: user.role } };
+  res.json({ ok: true });
+});
+
+app.post("/api/mobile/login", async (req, res) => {
+  const { username, password } = req.body || {};
+  const user = typeof username === "string"
+    ? await db.prepare("SELECT id, password_hash, role, section_id FROM users WHERE LOWER(username) = LOWER(?)")
+      .get(username.trim())
+    : null;
+  if (!user || typeof password !== "string" || !verifyPassword(password, user.password_hash)) {
+    return res.status(401).json({ error: "Incorrect username or password." });
+  }
+  if (user.role === "facilitator" && !user.section_id) {
+    return res.status(403).json({ error: "Ask an admin to assign your facilitator account to a section first." });
+  }
+  if (user.role === "student" && !await hasScannerPermission(user.id, user.section_id)) {
+    return res.status(403).json({ error: "An active facilitator-granted scanner permission is required." });
+  }
+  const session = await createMobileSession(user.id);
+  req.audit = {
+    action: "Signed in on field scanner",
+    actor: { id: user.id, fullName: (await db.prepare("SELECT full_name FROM users WHERE id = ?").get(user.id)).full_name, role: user.role }
+  };
+  res.json(session);
+});
+
+app.get("/api/mobile/bootstrap", requireMobileBearer, requireAttendanceScanner, async (req, res) => {
+  const students = await db.prepare(`
+    SELECT id, full_name, username, program, section_id, qr_token, student_number
+    FROM users WHERE role = 'student'
+      AND (? = 'admin' OR section_id = ?)
+    ORDER BY full_name
+  `).all(req.user.role, req.user.sectionId);
+  res.json({
+    user: req.user,
+    students: students.map((student) => ({
+      id: student.id,
+      name: student.full_name,
+      username: student.username,
+      program: student.program,
+      sectionId: student.section_id,
+      qrToken: student.qr_token,
+      studentNumber: student.student_number
+    })),
+    semester: getSemesterNumberForDate(sessionDateAndClock().date),
+    serverUtc: sessionNow().toISOString(),
+    timeZone
+  });
+});
+
+app.post("/api/mobile/logout", requireMobileBearer, async (req, res) => {
+  const token = req.get("authorization").slice("Bearer ".length);
+  await db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash(token));
   res.json({ ok: true });
 });
 
@@ -871,6 +950,14 @@ async function createSession(req, res, userId) {
     .run(tokenHash(token), userId, csrfToken, expiresAt);
   const secure = process.env.NODE_ENV === "production" ? " Secure;" : "";
   res.setHeader("Set-Cookie", `nstp_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800;${secure}`);
+}
+
+async function createMobileSession(userId) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  await db.prepare("INSERT INTO sessions (token_hash, user_id, csrf_token, expires_at) VALUES (?, ?, ?, ?)")
+    .run(tokenHash(token), userId, crypto.randomBytes(24).toString("base64url"), expiresAt);
+  return { token, expiresAt };
 }
 
 function validInstitutionalEmail(value) {
@@ -1898,6 +1985,139 @@ app.post("/api/attendance/scan", requireAttendanceScanner, async (req, res) => {
   }
   await db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
   res.json({ ok: true, studentId: student.id, student: student.full_name, studentNumber: student.username, program: student.program, semester, action: "OUT", time, status: existing.status, date });
+});
+
+function mobileScanFailure(eventId, reason) {
+  return { eventId, result: "rejected", reason };
+}
+
+async function applyMobileScan(event, scanner, captured) {
+  const student = await findStudentByAttendanceCode(event.code);
+  if (!student) return mobileScanFailure(event.eventId, "Student code is not in the website roster.");
+  if (scanner.role !== "admin" && student.section_id !== scanner.sectionId) {
+    return mobileScanFailure(event.eventId, "Student is outside your assigned section.");
+  }
+  const { date, clock } = sessionDateAndClock(captured);
+  const time = new Intl.DateTimeFormat("en-CA", {
+    timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).format(captured);
+  const schedule = await getSessionSchedule(date, student.program);
+  const existing = await db.prepare("SELECT * FROM attendance WHERE user_id = ? AND session_date = ?")
+    .get(student.id, date);
+  const accepted = (status) => ({
+    eventId: event.eventId, result: "accepted", student: student.full_name,
+    date, time, action: event.action, attendanceStatus: status
+  });
+
+  if (event.action === "IN") {
+    if (clock < `${schedule.checkInStart}:00`) {
+      return mobileScanFailure(event.eventId, `Check-in opens at ${formatTimeLabel(schedule.checkInStart)}.`);
+    }
+    if ((existing?.check_in || existing?.check_out) && !existing.voided_at) {
+      return mobileScanFailure(event.eventId, "Attendance is already recorded for this student and date.");
+    }
+    const status = checkInStatus(clock, schedule.onTimeUntil);
+    if (existing) {
+      await db.prepare(`
+        UPDATE attendance SET semester = ?, check_in = ?, check_out = NULL, status = ?,
+          voided_at = NULL, voided_by_user_id = NULL WHERE id = ?
+      `).run(event.semester, time, status, existing.id);
+    } else {
+      await db.prepare(`
+        INSERT INTO attendance (user_id, session_date, semester, check_in, status)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(student.id, date, event.semester, time, status);
+    }
+    return accepted(status);
+  }
+
+  const hasCheckIn = Boolean(existing?.check_in && !existing.voided_at);
+  if (hasCheckIn && existing.semester !== event.semester) {
+    return mobileScanFailure(event.eventId, "Check-out must use the same semester as check-in.");
+  }
+  if (existing?.check_out && !existing.voided_at) {
+    return mobileScanFailure(event.eventId, "Check-out is already recorded for this student and date.");
+  }
+  if (!isWithinTimeWindow(clock, schedule.checkOutStart, schedule.checkOutEnd)) {
+    return mobileScanFailure(event.eventId, "The captured check-out time is outside the session window.");
+  }
+  if (!hasCheckIn) {
+    if (existing) {
+      await db.prepare(`
+        UPDATE attendance SET semester = ?, check_in = NULL, check_out = ?, status = 'late',
+          voided_at = NULL, voided_by_user_id = NULL WHERE id = ?
+      `).run(event.semester, time, existing.id);
+    } else {
+      await db.prepare(`
+        INSERT INTO attendance (user_id, session_date, semester, check_out, status)
+        VALUES (?, ?, ?, ?, 'late')
+      `).run(student.id, date, event.semester, time);
+    }
+    return accepted("late");
+  }
+  await db.prepare("UPDATE attendance SET check_out = ? WHERE id = ?").run(time, existing.id);
+  return accepted(existing.status);
+}
+
+app.post("/api/mobile/attendance/sync", requireMobileBearer, requireAttendanceScanner, async (req, res) => {
+  const events = req.body?.events;
+  if (!Array.isArray(events) || events.length < 1 || events.length > 50) {
+    return res.status(400).json({ error: "Send 1 to 50 saved scans per request." });
+  }
+  const results = new Array(events.length);
+  const ordered = events.map((event, index) => ({ event, index }))
+    .sort((a, b) => String(a.event?.capturedUtc).localeCompare(String(b.event?.capturedUtc)));
+  for (const { event, index } of ordered) {
+    const eventId = typeof event?.eventId === "string" ? event.eventId : "";
+    const code = typeof event?.code === "string" ? event.code.trim() : "";
+    const capturedUtc = typeof event?.capturedUtc === "string" ? event.capturedUtc : "";
+    const captured = new Date(capturedUtc);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eventId) ||
+        !code || code.length > 254 || !["IN", "OUT"].includes(event.action) ||
+        ![1, 2].includes(event.semester) ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(capturedUtc) ||
+        Number.isNaN(captured.getTime())) {
+      results[index] = mobileScanFailure(eventId, "Saved scan has invalid fields.");
+      continue;
+    }
+    const normalized = { eventId, code, action: event.action, semester: event.semester, capturedUtc };
+    const fingerprint = tokenHash(JSON.stringify([req.user.id, normalized]));
+    try {
+      results[index] = await db.transaction(async () => {
+        const previous = await db.prepare("SELECT fingerprint, response_json FROM mobile_scan_events WHERE event_id = ?")
+          .get(eventId);
+        if (previous) {
+          return previous.fingerprint === fingerprint
+            ? JSON.parse(previous.response_json)
+            : mobileScanFailure(eventId, "Event ID was already used for a different scan.");
+        }
+        const age = sessionNow().getTime() - captured.getTime();
+        if (age < -5 * 60 * 1000 || age > 7 * 24 * 60 * 60 * 1000) {
+          return mobileScanFailure(eventId, "Saved scan is outside the seven-day sync window.");
+        }
+        const result = await applyMobileScan(normalized, req.user, captured);
+        if (result.result === "accepted") {
+          await db.prepare(`
+            INSERT INTO mobile_scan_events (event_id, scanner_user_id, fingerprint, response_json, created_at)
+            VALUES (?, ?, ?, ?, ?)
+          `).run(eventId, req.user.id, fingerprint, JSON.stringify(result), databaseTimestamp());
+        }
+        return result;
+      });
+    } catch (error) {
+      if (error.code !== "SQLITE_CONSTRAINT_UNIQUE") throw error;
+      const previous = await db.prepare("SELECT fingerprint, response_json FROM mobile_scan_events WHERE event_id = ?")
+        .get(eventId);
+      results[index] = previous?.fingerprint === fingerprint
+        ? JSON.parse(previous.response_json)
+        : mobileScanFailure(eventId, "Attendance was already recorded for this student and date.");
+    }
+  }
+  const acceptedCount = results.filter((result) => result?.result === "accepted").length;
+  if (acceptedCount) {
+    req.audit = { action: "Synced field scanner attendance", details: `${acceptedCount} accepted scan(s)` };
+  }
+  res.json({ results });
 });
 
 async function findStudentByAttendanceCode(scanValue) {

@@ -27,6 +27,14 @@ The sign-in page offers separate quick demo logins for student (`demo.student`),
 
 Run `npm test` to check the attendance policy calculations.
 
+## Android field scanner
+
+The companion Flutter app in the `NSTP-Offline-Scanner-Starter` folder connects to this deployment at `https://nstp-attendance.vercel.app`. Sign in on the phone with an app-managed admin or assigned facilitator username and password. A student account can also scan while facilitator-granted scanner permission is active. The website's one-click demo login does not provide a password for the phone.
+
+`POST /api/mobile/login` issues a seven-day bearer token. `GET /api/mobile/bootstrap` returns the current scanner identity, semester, and the authorized student codes for offline use. The phone stores the token in Android secure storage and caches the roster in SQLite. `POST /api/mobile/attendance/sync` accepts up to 50 saved events per request, checks the scanner's current section and permission, and applies the website's attendance schedule to each captured UTC time. Accepted event IDs are stored so a retry cannot create a second attendance record. The response marks each event accepted or rejected with a reason; the phone retains both states in Activity. `POST /api/mobile/logout` revokes the token while online.
+
+Offline events must reach the website within seven days and cannot have a capture time more than five minutes ahead of server time. Staff should review unusual offline times because a device owner can change the phone clock. The phone keeps pending events after sign-out and uploads them only after the original scanner account signs in again. Demo scans are local only.
+
 For camera scanning on devices other than localhost, serve the app over HTTPS because browsers restrict camera access on insecure origins.
 
 ## Archiving to a NAS

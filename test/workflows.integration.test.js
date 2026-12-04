@@ -932,6 +932,57 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).absences, 1);
   assert.equal(studentSession.role, "student");
   assert.equal(studentB.role, "student");
+
+  const mobileStudent = (await admin.request("/api/users", {
+    method: "POST",
+    body: {
+      email: "mobile.student@nstp.edu", firstName: "Mobile", lastName: "Student",
+      password: "StudentPass123!", role: "student", sectionId: sectionA.id
+    }
+  })).data;
+  const mobileCode = (await admin.request("/api/users")).data
+    .find((user) => user.id === mobileStudent.id).qrToken;
+  const mobileLogin = await fetch(`${baseUrl}/api/mobile/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin@nstp.edu", password: "AdminPass123!" })
+  });
+  assert.equal(mobileLogin.status, 200);
+  const { token } = await mobileLogin.json();
+  assert.ok(token);
+  const mobileRequest = async (route, method = "GET", body) => {
+    const response = await fetch(`${baseUrl}${route}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  const mobileRoster = await mobileRequest("/api/mobile/bootstrap");
+  assert.equal(mobileRoster.status, 200);
+  assert.equal(mobileRoster.data.students.find((student) => student.id === mobileStudent.id).qrToken, mobileCode);
+  const event = {
+    eventId: "a65c1f12-793c-4a22-9ca8-4b669690cd01", code: mobileCode,
+    action: "IN", semester: 1, capturedUtc: "2026-12-04T23:45:00.000Z"
+  };
+  const synced = await mobileRequest("/api/mobile/attendance/sync", "POST", { events: [event] });
+  assert.equal(synced.status, 200);
+  assert.equal(synced.data.results[0].result, "accepted");
+  const retried = await mobileRequest("/api/mobile/attendance/sync", "POST", { events: [event] });
+  assert.deepEqual(retried.data.results[0], synced.data.results[0]);
+  const reusedId = await mobileRequest("/api/mobile/attendance/sync", "POST", {
+    events: [{ ...event, code: "different-code" }]
+  });
+  assert.equal(reusedId.data.results[0].result, "rejected");
+  const duplicateScan = await mobileRequest("/api/mobile/attendance/sync", "POST", {
+    events: [{ ...event, eventId: "a65c1f12-793c-4a22-9ca8-4b669690cd02" }]
+  });
+  assert.equal(duplicateScan.data.results[0].result, "rejected");
+  const recorded = await admin.request("/api/attendance?date=2026-12-05");
+  assert.equal(recorded.data.students.find((student) => student.user_id === mobileStudent.id).check_in, "07:45:00");
+  const mobileLogout = await mobileRequest("/api/mobile/logout", "POST");
+  assert.equal(mobileLogout.status, 200);
+  assert.equal((await mobileRequest("/api/mobile/bootstrap")).status, 401);
+
   for (const [role, client] of [
     ["admin", admin],
     ["facilitator", facilitatorClient],

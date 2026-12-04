@@ -543,3 +543,4 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .sheet-import-block td:nth-child(5) { min-width: 160px; max-width: 260px; }
 .sheet-import-block td:nth-child(6) { min-width: 120px; }
 .sheet-import-block td:nth-child(3), .sheet-import-block td:first-child { white-space: nowrap; }
+.program-filters .search-field { width: min(100%, 220px); }

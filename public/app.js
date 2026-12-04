@@ -446,7 +446,7 @@ function portalNavigation() {
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
-    ...(admin || state.user.role === "facilitator" ? [["programs", "CWTS & LTS"]] : []),
+    ...(admin || state.user.role === "facilitator" ? [["programs", "Program list"]] : []),
     ["submissions", "Assignments"],
     ...(admin ? [["audit", "Audit history"]] : [])
   ];
@@ -2500,7 +2500,7 @@ function downloadBlob(fileName, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-// ---------- CWTS & LTS lists ----------
+// ---------- Program list (CWTS and LTS) ----------
 
 async function renderPrograms(main) {
   const users = await request("/api/users");
@@ -2517,39 +2517,48 @@ async function renderPrograms(main) {
   }
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const today = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
-  main.innerHTML = `${heading("CWTS & LTS lists", admin ? "Students in each NSTP program across all sections." : `Students in each NSTP program in ${state.user.sectionName || "your section"}.`, "Programs")}
+  const programNames = { CWTS: "Civic Welfare Training Service", LTS: "Literacy Training Service" };
+  main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`, "Programs")}
     <section class="panel"><div class="program-filters">
-      ${admin ? `<label class="search-field" for="program-section">Section<select id="program-section"><option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select></label>` : ""}
+      <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
+        ? `<option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`
+        : `<option value="">${escapeHtml(state.user.sectionName || "Your section")}</option>`}</select></label>
+      <label class="search-field" for="program-filter">Program<select id="program-filter"><option value="">CWTS and LTS</option><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
       <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
-      <button class="btn btn-primary btn-small program-sheet-all" type="button" data-program-sheet="">Download attendance sheet</button>
     </div>
-    <p class="subtle program-sheet-note">Sheets are Excel files laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, and program. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
-    <div class="program-grid" id="program-lists"></div>`;
+    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, program, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
+    <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
+      <button class="btn btn-primary btn-small program-sheet-all" type="button">Download attendance sheet</button></div>
+      <div id="program-list"></div></section>`;
   let filtered = [];
+  const choice = () => ({
+    section: admin ? document.getElementById("program-section").value : "",
+    program: document.getElementById("program-filter").value
+  });
   const draw = () => {
-    const section = document.getElementById("program-section")?.value || "";
+    const { section, program } = choice();
     const query = document.getElementById("program-search").value.trim().toLowerCase();
     filtered = students.filter((student) => (!section || student.section_name === section) &&
+      (!program || (student.program || "CWTS") === program) &&
       (!query || `${student.full_name} ${sheetStudentName(student)} ${student.username} ${student.student_number || ""} ${student.course || ""}`.toLowerCase().includes(query)));
-    document.getElementById("program-lists").innerHTML = ["CWTS", "LTS"].map((program) => {
-      const list = filtered.filter((student) => (student.program || "CWTS") === program);
-      return `<section class="panel"><div class="panel-head"><div><h2>${program}</h2><p>${program === "CWTS" ? "Civic Welfare Training Service" : "Literacy Training Service"} · ${list.length} student${list.length === 1 ? "" : "s"}</p></div>
-          <button class="btn btn-secondary btn-small" type="button" data-program-sheet="${program}" ${list.length ? "" : "disabled"}>Download sheet</button></div>
-        ${list.length ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${list.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No ${program} students${query || section ? " match these filters" : " yet"}.</div>`}
-      </section>`;
-    }).join("");
+    const where = section || (admin ? "All sections" : state.user.sectionName || "Your section");
+    document.getElementById("program-list-title").textContent = `${program || "CWTS and LTS"} · ${where}`;
+    document.getElementById("program-list-count").textContent = `${program ? `${programNames[program]} · ` : ""}${filtered.length} student${filtered.length === 1 ? "" : "s"}`;
+    document.getElementById("program-list").innerHTML = filtered.length
+      ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${filtered.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="empty">No ${program || ""} students${query || section || program ? " match these choices" : " yet"}.</div>`;
     main.querySelector(".program-sheet-all").disabled = !filtered.length;
   };
   const downloadSheet = async (button) => {
     if (!button || button.disabled) return;
-    const program = button.dataset.programSheet;
+    const { section, program } = choice();
     const date = document.getElementById("program-date").value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       showToast("Choose a sheet date first.", "bad");
       return;
     }
-    const list = filtered.filter((student) => !program || (student.program || "CWTS") === program);
+    const list = filtered;
     if (!list.length) return;
     const label = button.textContent;
     button.disabled = true;
@@ -2567,8 +2576,8 @@ async function renderPrograms(main) {
       const sheets = [...groups.keys()].sort((a, b) => a.localeCompare(b)).map((sectionName) => attendanceSheet({
         sectionName, facilitators: facilitatorsBySection.get(sectionName) || [], date, students: groups.get(sectionName), times
       }));
-      const section = document.getElementById("program-section")?.value || (admin ? "" : state.user.sectionName || "");
-      const parts = ["attendance-sheet", program ? program.toLowerCase() : "cwts-lts", section && section.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase(), date].filter(Boolean);
+      const sectionPart = section || (admin ? "" : state.user.sectionName || "");
+      const parts = ["attendance-sheet", program ? program.toLowerCase() : "cwts-lts", sectionPart && sectionPart.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase(), date].filter(Boolean);
       downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook(sheets));
       showToast(`Attendance sheet ready: ${list.length} student${list.length === 1 ? "" : "s"} in ${sheets.length} section${sheets.length === 1 ? "" : "s"}.`);
     } catch (error) {
@@ -2579,9 +2588,9 @@ async function renderPrograms(main) {
     }
   };
   main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
-  document.getElementById("program-lists").addEventListener("click", (event) => downloadSheet(event.target.closest("[data-program-sheet]")));
   document.getElementById("program-search").addEventListener("input", draw);
-  document.getElementById("program-section")?.addEventListener("change", draw);
+  document.getElementById("program-filter").addEventListener("change", draw);
+  if (admin) document.getElementById("program-section").addEventListener("change", draw);
   draw();
 }
 
@@ -3013,7 +3022,7 @@ function openStudentImport(sections, onDone) {
     <details class="import-help"><summary>Which columns does the file need?</summary>
       <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Course (e.g. BSN), Year (1–6), Password.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
-      <p><strong>Attendance sheets</strong> downloaded from <em>CWTS &amp; LTS</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
+      <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
     </details>
     <div class="field-row" data-import-file-row>

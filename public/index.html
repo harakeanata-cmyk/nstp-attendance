@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14261f">
   <title>NSTP Attendance</title>
+  <script>
+    // Apply the saved theme (or the device's setting) before the page is drawn, so it never flashes.
+    (function () {
+      var theme = null;
+      try { theme = localStorage.getItem("nstp-theme"); } catch (error) {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/html5-qrcode.min.js" defer></script>
   <script src="/app.js" defer></script>

@@ -21,6 +21,68 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "Are you sure you want to reload the page?";
 });
 
+// ---------- Theme ----------
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+function themeToggleMarkup(extraClass = "") {
+  const dark = currentTheme() === "dark";
+  return `<button type="button" class="theme-toggle ${extraClass}" data-theme-toggle aria-pressed="${dark}" aria-label="Switch to ${dark ? "light" : "dark"} mode" title="Switch to ${dark ? "light" : "dark"} mode"><span class="theme-toggle-icon" aria-hidden="true">${dark ? "☀" : "☾"}</span><span class="theme-toggle-label">${dark ? "Light" : "Dark"}</span></button>`;
+}
+
+function setTheme(theme) {
+  const root = document.documentElement;
+  root.classList.add("theme-switching");
+  root.dataset.theme = theme;
+  try { localStorage.setItem("nstp-theme", theme); } catch {}
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0e1411" : "#14261f");
+  document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
+    const extra = [...button.classList].filter((name) => name !== "theme-toggle").join(" ");
+    button.outerHTML = themeToggleMarkup(extra);
+  });
+  clearTimeout(setTheme.timer);
+  setTheme.timer = setTimeout(() => root.classList.remove("theme-switching"), 320);
+}
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-theme-toggle]")) setTheme(currentTheme() === "dark" ? "light" : "dark");
+});
+document.querySelector('meta[name="theme-color"]')?.setAttribute("content", currentTheme() === "dark" ? "#0e1411" : "#14261f");
+
+// ---------- Page-change progress bar ----------
+function routeProgressBar() {
+  let bar = document.querySelector(".route-progress");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.className = "route-progress";
+    bar.setAttribute("aria-hidden", "true");
+    document.body.appendChild(bar);
+  }
+  return bar;
+}
+
+function startRouteProgress() {
+  const bar = routeProgressBar();
+  bar.classList.remove("active", "done");
+  void bar.offsetWidth;
+  bar.classList.add("active");
+}
+
+function finishRouteProgress() {
+  const bar = routeProgressBar();
+  bar.classList.remove("active");
+  bar.classList.add("done");
+}
+
+function viewSkeletonMarkup() {
+  return `<div class="view-skeleton" role="status"><span class="sr-only">Loading…</span>
+    <div class="skeleton-block sk-eyebrow"></div><div class="skeleton-block sk-title"></div><div class="skeleton-block sk-text"></div>
+    <div class="sk-cards">${'<div class="skeleton-block sk-card"></div>'.repeat(4)}</div>
+    <div class="sk-panel"><div class="skeleton-block sk-line w30"></div><div class="skeleton-block sk-line w95"></div><div class="skeleton-block sk-line w80"></div><div class="skeleton-block sk-line w95"></div><div class="skeleton-block sk-line w60"></div></div>
+  </div>`;
+}
+
 function reloadApp() {
   skipUnloadConfirmation = true;
   window.location.reload();
@@ -140,7 +202,7 @@ function attendanceBadgeClass(student) {
 }
 
 function renderStartupError(error) {
-  appRoot.innerHTML = `<section class="auth-wrap"><div class="auth-card"><div class="brand-mark">NSTP</div><h1>Attendance portal</h1><p>${escapeHtml(errorText(error))}</p><button class="btn btn-primary" onclick="reloadApp()">Try again</button></div></section>`;
+  appRoot.innerHTML = `<section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}<div class="auth-card"><div class="brand-mark">NSTP</div><h1>Attendance portal</h1><p>${escapeHtml(errorText(error))}</p><button class="btn btn-primary" onclick="reloadApp()">Try again</button></div></section>`;
 }
 
 async function boot() {
@@ -225,7 +287,7 @@ function renderSetup() {
   sessionStorage.removeItem("demo-session");
   sessionStorage.removeItem("demo-session-role");
   appRoot.innerHTML = `
-    <section class="auth-wrap">
+    <section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}
       <div class="auth-card">
         <div class="brand-mark">NSTP</div>
         <div class="eyebrow" style="margin-top:24px">First-time setup</div>
@@ -266,7 +328,7 @@ function renderSetup() {
 }
 
 function renderPasswordSetup(token) {
-  appRoot.innerHTML = `<section class="auth-wrap"><div class="auth-card">
+  appRoot.innerHTML = `<section class="auth-wrap">${themeToggleMarkup("auth-theme-toggle")}<div class="auth-card">
     <div class="brand-mark">NSTP</div><div class="eyebrow" style="margin-top:24px">Account security</div>
     <h1>Set your password</h1><p>Choose a password with at least 10 characters. This link can be used once.</p>
     <form id="password-setup-form"><div class="field"><label for="setup-password">New password</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></div>
@@ -307,7 +369,7 @@ function renderLogin() {
     ["admin", "Admin"]
   ];
   appRoot.innerHTML = `
-    <section class="auth-wrap signin-wrap">
+    <section class="auth-wrap signin-wrap">${themeToggleMarkup("auth-theme-toggle")}
       <div class="auth-card">
         <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
         <div class="eyebrow" style="margin-top:24px">NSTP ATTENDANCE</div>
@@ -381,13 +443,13 @@ async function renderPortal() {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
-      <div class="account"><div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
+      <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
     </header>
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
       <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>${key === "submissions" && state.activeView === "submissions" ? `<div class="nav-sub" role="group" aria-label="Assignments menu">${submissionTabs().map(([tab, tabLabel]) => `<button type="button" class="nav-subitem ${state.activeView === "submissions" && tab === state.activeSubmissionTab ? "active" : ""}" data-subtab="${tab}">${tabLabel}</button>`).join("")}</div>` : ""}`).join("")}</nav></aside>
-      <section id="main-content" class="main-content"></section>
+      <div class="main-stage is-loading"><section id="main-content" class="main-content"></section>${viewSkeletonMarkup()}</div>
     </div>
     <div id="student-report-modal-root"></div>`;
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -437,24 +499,44 @@ async function renderPortal() {
   await renderView();
 }
 
+let viewRenderCount = 0;
+const minimumViewLoadingMs = 280;
+
+// Shows a skeleton of the page and a progress bar while the page loads (at least briefly, so the change
+// is visible), then fades the page in.
 async function renderView() {
   const main = document.getElementById("main-content");
   if (!main) return;
-  main.innerHTML = `<div class="loading">Loading…</div>`;
+  const run = ++viewRenderCount;
+  const stage = main.closest(".main-stage");
+  stage?.classList.add("is-loading");
+  main.classList.remove("view-enter");
+  main.innerHTML = `<div class="loading view-placeholder"></div>`;
+  startRouteProgress();
+  const minimumTime = new Promise((resolve) => setTimeout(resolve, minimumViewLoadingMs));
+  const renderers = {
+    overview: renderOverview,
+    attendance: renderAttendance,
+    scanner: renderScanner,
+    schedule: renderSessionSchedule,
+    roster: renderRoster,
+    sections: renderSections,
+    permissions: renderScannerPermissions,
+    submissions: renderSubmissions,
+    programs: renderPrograms,
+    audit: renderAudit
+  };
   try {
-    if (state.activeView === "overview") return await renderOverview(main);
-    if (state.activeView === "attendance") return await renderAttendance(main);
-    if (state.activeView === "scanner") return await renderScanner(main);
-    if (state.activeView === "schedule") return await renderSessionSchedule(main);
-    if (state.activeView === "roster") return await renderRoster(main);
-    if (state.activeView === "sections") return await renderSections(main);
-    if (state.activeView === "permissions") return await renderScannerPermissions(main);
-    if (state.activeView === "submissions") return await renderSubmissions(main);
-    if (state.activeView === "programs") return await renderPrograms(main);
-    if (state.activeView === "audit") return await renderAudit(main);
+    await renderers[state.activeView]?.(main);
   } catch (error) {
     main.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
   }
+  await minimumTime;
+  if (run !== viewRenderCount) return;
+  stage?.classList.remove("is-loading");
+  void main.offsetWidth;
+  main.classList.add("view-enter");
+  finishRouteProgress();
 }
 
 function heading(title, description, eyebrow = "NSTP attendance") {
@@ -1638,6 +1720,9 @@ async function renderSubmissions(main) {
     content.innerHTML = `<div class="loading">Loading…</div>`;
     try {
       await ({ index: renderAssignmentIndex, excuses: renderExcuses, archives: renderArchives }[tab] || renderAssignments)(content);
+      content.classList.remove("view-enter");
+      void content.offsetWidth;
+      content.classList.add("view-enter");
     } catch (error) {
       content.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
     }

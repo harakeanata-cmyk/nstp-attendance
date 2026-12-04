@@ -531,3 +531,15 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 /* CWTS & LTS attendance sheet download */
 .program-filters .program-sheet-all { min-height: 34px; }
 .program-sheet-note { margin: 10px 0 0; font-size: 12px; }
+.sheet-import-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.sheet-import-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.sheet-import-head h3 { margin: 0; font-size: 14px; }
+.sheet-import-head p { margin: 3px 0 0; font-size: 11px; }
+.sheet-import-facilitator { display: grid; gap: 4px; max-width: 420px; font-size: 11px; }
+.sheet-import-block table { white-space: normal; }
+.sheet-import-block td { vertical-align: top; }
+.sheet-import-block td:nth-child(2) { min-width: 150px; }
+.sheet-import-block td:nth-child(4) { min-width: 130px; max-width: 240px; }
+.sheet-import-block td:nth-child(5) { min-width: 160px; max-width: 260px; }
+.sheet-import-block td:nth-child(6) { min-width: 120px; }
+.sheet-import-block td:nth-child(3), .sheet-import-block td:first-child { white-space: nowrap; }

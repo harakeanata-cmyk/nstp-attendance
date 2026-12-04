@@ -393,7 +393,7 @@ const postgresSchema = `
 app.disable("x-powered-by");
 const parseSmallJson = express.json({ limit: "64kb" });
 const parseImportJson = express.json({ limit: "3mb" });
-app.use((req, res, next) => (req.path === "/api/users/import" ? parseImportJson : parseSmallJson)(req, res, next));
+app.use((req, res, next) => (["/api/users/import", "/api/attendance-sheets/import"].includes(req.path) ? parseImportJson : parseSmallJson)(req, res, next));
 app.use("/vendor", express.static(path.join(__dirname, "node_modules", "html5-qrcode")));
 
 const allowedUploads = new Map([
@@ -1551,6 +1551,365 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
     summary: totals,
     results: results.map(({ passwordHash, ...item }) => publicResult(item))
   });
+});
+
+// ---------- Attendance sheet import (admin) ----------
+// Reads back the printable attendance sheets (one per section): matches students by email or name,
+// updates course, year, and program, creates new students that have an email, assigns the facilitator
+// named in the heading, and records the TIME IN / TIME OUT written on the sheet for the sheet date.
+
+function nameWords(value) {
+  return String(value || "").normalize("NFC").toLocaleUpperCase("en-US")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+}
+
+function nameKey(value) {
+  return nameWords(value).sort().join(" ");
+}
+
+// "LAST, FIRST MIDDLE" from the sheet. A trailing "-" means no middle name; with three or more
+// given-name words the last one is taken as the middle name.
+function namePartsFromSheet(value) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  const title = (part) => part.toLocaleLowerCase("en-US").replace(/(^|[\s-])(\p{L})/gu, (match, space, letter) => space + letter.toLocaleUpperCase("en-US"));
+  if (!text.includes(",")) {
+    const words = text.split(" ");
+    return { lastName: title(words.length > 1 ? words.pop() : ""), firstName: title(words.join(" ")), middleName: "", suffix: "" };
+  }
+  const lastName = text.slice(0, text.indexOf(",")).trim();
+  let given = text.slice(text.indexOf(",") + 1).trim();
+  const noMiddle = /\s-$|^-$/.test(given);
+  given = given.replace(/\s*-$/, "").trim();
+  const words = given.split(" ").filter(Boolean);
+  const middleName = !noMiddle && words.length >= 3 ? words.pop() : "";
+  return { lastName: title(lastName), firstName: title(words.join(" ")), middleName: title(middleName), suffix: "" };
+}
+
+// Accepts "7:55 AM", "1:05 pm", "13:05", or "7:55". Without AM/PM, 1–6 o'clock is read as afternoon.
+function sheetTime(value) {
+  const text = String(value || "").trim().toUpperCase().replace(/\./g, "");
+  if (!text) return "";
+  const match = text.match(/^(\d{1,2})[:;](\d{2})(?:[:;](\d{2}))?\s*(AM|PM|A|P)?$/);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const marker = match[4]?.[0];
+  if (minutes > 59 || hours > 23 || (marker && (hours < 1 || hours > 12))) return null;
+  if (marker === "P" && hours < 12) hours += 12;
+  if (marker === "A" && hours === 12) hours = 0;
+  if (!marker && hours >= 1 && hours <= 6) hours += 12;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:00`;
+}
+
+function sheetTimeLabel(time) {
+  const [hours, minutes] = time.split(":").map(Number);
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours >= 12 ? "PM" : "AM"}`;
+}
+
+app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const sheets = Array.isArray(body.sheets) ? body.sheets.slice(0, 100) : [];
+  if (!sheets.length) return res.status(400).json({ error: "No attendance sheets were found in the file." });
+  const totalRows = sheets.reduce((total, sheet) => total + (Array.isArray(sheet?.rows) ? sheet.rows.length : 0), 0);
+  if (totalRows > maxImportRows) {
+    return res.status(400).json({ error: `Import up to ${maxImportRows.toLocaleString("en-US")} students at a time. Split the file and import each part.` });
+  }
+  const dryRun = body.dryRun === true;
+  const createSections = body.createSections === true;
+  const defaultProgram = normalizeProgramName(body.defaultProgram) || "CWTS";
+  const today = sessionDateAndClock().date;
+
+  const sections = await db.prepare("SELECT id, name FROM sections").all();
+  const sectionByName = new Map(sections.map((section) => [section.name.trim().toLowerCase(), section]));
+  const users = await db.prepare(`
+    SELECT id, username, full_name, role, program, section_id, course, year_level, student_number
+    FROM users
+  `).all();
+  const students = users.filter((user) => user.role === "student");
+  const facilitators = users.filter((user) => user.role === "facilitator");
+  const userByEmail = new Map(users.map((user) => [user.username.toLowerCase(), user]));
+  const studentsByKey = new Map();
+  students.forEach((student) => {
+    const key = nameKey(student.full_name);
+    studentsByKey.set(key, [...(studentsByKey.get(key) || []), student]);
+  });
+  const usedStudents = new Set();
+  const newEmails = new Set();
+  const newSections = new Map();
+  const schedules = new Map();
+  const attendanceByDate = new Map();
+  const attendanceFor = async (date, userId) => {
+    if (!attendanceByDate.has(date)) {
+      const rows = await db.prepare("SELECT * FROM attendance WHERE session_date = ?").all(date);
+      attendanceByDate.set(date, new Map(rows.map((row) => [row.user_id, row])));
+    }
+    return attendanceByDate.get(date).get(userId) || null;
+  };
+  const scheduleFor = async (date, program) => {
+    const key = `${date}|${program}`;
+    if (!schedules.has(key)) schedules.set(key, await getSessionSchedule(date, program));
+    return schedules.get(key);
+  };
+
+  const sheetResults = [];
+  for (const sheet of sheets) {
+    const tab = importText(sheet?.tab, 60);
+    const headingSection = importText(sheet?.section, 80);
+    const date = typeof sheet?.date === "string" ? sheet.date : "";
+    const result = { tab, section: headingSection, date, sectionStatus: "", facilitator: null, problems: [], rows: [] };
+    sheetResults.push(result);
+
+    // Section: as written, or without the "SECTION " the downloaded sheet adds in front.
+    const bare = headingSection.replace(/^section\s+/i, "").trim();
+    let section = sectionByName.get(headingSection.toLowerCase()) || sectionByName.get(bare.toLowerCase()) || null;
+    if (!headingSection) {
+      result.problems.push("The heading does not name a section (expected \"SECTION … FACILITATOR (NAME)\").");
+    } else if (section) {
+      result.section = section.name;
+      result.sectionStatus = "existing";
+    } else if (createSections) {
+      const name = newSections.get(headingSection.toLowerCase())?.name || headingSection.replace(/^SECTION\b/i, "Section");
+      newSections.set(headingSection.toLowerCase(), { name });
+      result.section = name;
+      result.sectionStatus = "new";
+    } else {
+      result.problems.push(`Section "${headingSection}" does not exist. Create it first, or tick "Create sections from the file".`);
+    }
+    const sectionUsable = Boolean(section || result.sectionStatus === "new");
+
+    // Date of the sheet, for TIME IN / TIME OUT.
+    const dateUsable = isValidDateString(date) && date <= today;
+    if (!date) result.problems.push("The sheet date could not be read, so times on this sheet are not recorded.");
+    else if (!isValidDateString(date)) result.problems.push("The sheet date is not a valid date, so times are not recorded.");
+    else if (date > today) result.problems.push("The sheet date is in the future, so times are not recorded.");
+
+    // Facilitator named in the heading.
+    const facilitatorNames = (Array.isArray(sheet?.facilitators) ? sheet.facilitators : [])
+      .map((name) => importText(name, 120)).filter((name) => name && !/^not assigned$/i.test(name));
+    result.facilitator = { names: facilitatorNames, items: [] };
+    for (const name of facilitatorNames) {
+      const words = new Set(nameWords(name));
+      const matches = facilitators.filter((facilitator) => {
+        const own = nameWords(facilitator.full_name);
+        return own.length && own.every((word) => words.has(word));
+      });
+      if (matches.length !== 1) {
+        result.facilitator.items.push({ name, status: "problem", message: matches.length ? "More than one facilitator account matches this name." : "No facilitator account has this name. Create it in User management, then import again." });
+        continue;
+      }
+      const facilitator = matches[0];
+      if (!sectionUsable) {
+        result.facilitator.items.push({ name: facilitator.full_name, status: "problem", message: "The section is missing, so the facilitator is not assigned." });
+      } else if (section && facilitator.section_id === section.id) {
+        result.facilitator.items.push({ name: facilitator.full_name, id: facilitator.id, status: "same", message: "Already assigned to this section." });
+      } else {
+        const from = sections.find((item) => item.id === facilitator.section_id)?.name;
+        result.facilitator.items.push({ name: facilitator.full_name, id: facilitator.id, status: "assign", previousSectionId: facilitator.section_id || null, message: from ? `Will move from ${from} to this section.` : "Will be assigned to this section." });
+      }
+    }
+
+    // Student rows.
+    for (const raw of Array.isArray(sheet?.rows) ? sheet.rows : []) {
+      const row = raw && typeof raw === "object" ? raw : {};
+      const name = importText(row.name, 200);
+      const email = normalizeInstitutionalEmail(importText(row.email, 254));
+      const item = { line: Number.isInteger(row.line) ? row.line : null, name, email, status: "", changes: [], message: "", attendance: "" };
+      result.rows.push(item);
+      const fail = (message) => Object.assign(item, { status: "problem", message });
+      if (!name && !email) { fail("The row has no name."); continue; }
+      if (!sectionUsable) { fail("The sheet's section is missing."); continue; }
+
+      const course = normalizeCourse(importText(row.course, 60));
+      const yearLevel = normalizeYearLevel(importText(row.yearLevel, 20));
+      const programText = importText(row.program, 60);
+      const program = normalizeProgramName(programText);
+      const timeIn = sheetTime(row.timeIn);
+      const timeOut = sheetTime(row.timeOut);
+      const notes = [];
+      if (course === false) notes.push(`Course "${importText(row.course, 60)}" was ignored: ${courseRule}`);
+      if (yearLevel === false) notes.push(`Year "${importText(row.yearLevel, 20)}" was ignored: ${yearLevelRule}`);
+      if (programText && !program) notes.push(`Program "${programText}" is not CWTS or LTS and was ignored.`);
+      if (timeIn === null) notes.push(`TIME IN "${importText(row.timeIn, 20)}" could not be read.`);
+      if (timeOut === null) notes.push(`TIME OUT "${importText(row.timeOut, 20)}" could not be read.`);
+
+      // Find the student: by email first, then by name (preferring this section).
+      let student = null;
+      if (email) {
+        const byEmail = userByEmail.get(email);
+        if (byEmail && byEmail.role !== "student") { fail(`${email} belongs to a ${byEmail.role} account, not a student.`); continue; }
+        student = byEmail || null;
+      }
+      if (!student && name) {
+        const candidates = studentsByKey.get(nameKey(name)) || [];
+        const inSection = section ? candidates.filter((candidate) => candidate.section_id === section.id) : [];
+        const pick = inSection.length === 1 ? inSection : candidates;
+        if (pick.length > 1) { fail("More than one student has this name. Add their email in the Email column to choose one."); continue; }
+        student = pick[0] || null;
+      }
+      if (student && usedStudents.has(student.id)) { fail("This student appears more than once in the file."); continue; }
+
+      if (student) {
+        usedStudents.add(student.id);
+        item.status = "matched";
+        item.studentId = student.id;
+        item.name = student.full_name;
+        item.email = student.username;
+        item.update = {};
+        if (course && course !== student.course) { item.update.course = course; item.changes.push(`course ${student.course || "—"} → ${course}`); }
+        if (yearLevel && yearLevel !== student.year_level) { item.update.yearLevel = yearLevel; item.changes.push(`year ${student.year_level || "—"} → ${yearLevel}`); }
+        if (program && program !== student.program) { item.update.program = program; item.changes.push(`program ${student.program} → ${program}`); }
+        if (!section || student.section_id !== section.id) {
+          item.update.section = true;
+          item.changes.push(`section ${sections.find((entry) => entry.id === student.section_id)?.name || "none"} → ${result.section}`);
+        }
+        item.program = item.update.program || student.program;
+      } else {
+        if (!email) { fail("Not found in the app. Add the student's institutional email in the Email column to create the account."); continue; }
+        if (!validInstitutionalEmail(email)) { fail("The email is not a valid institutional email."); continue; }
+        if (newEmails.has(email)) { fail("This email appears more than once in the file."); continue; }
+        const parts = namePartsFromSheet(name);
+        if (!parts.lastName || !parts.firstName || !validNameParts(parts)) { fail("Write the name as LAST, FIRST MIDDLE to create the account."); continue; }
+        newEmails.add(email);
+        item.status = "new";
+        item.parts = parts;
+        item.name = fullNameFromParts(parts);
+        item.program = program || defaultProgram;
+        item.course = course || null;
+        item.yearLevel = yearLevel || null;
+        item.changes.push(`new student: last name ${parts.lastName}, first name ${parts.firstName}${parts.middleName ? `, middle name ${parts.middleName}` : ""}`);
+      }
+
+      // Attendance for the sheet date.
+      if ((timeIn || timeOut) && dateUsable) {
+        const existing = item.studentId ? await attendanceFor(date, item.studentId) : null;
+        if (existing?.voided_at) {
+          notes.push("Attendance for this date was voided in the app, so the sheet's times were not recorded.");
+        } else {
+          const plan = { checkIn: null, checkOut: null };
+          const kept = [];
+          if (timeIn) {
+            if (existing?.check_in) { if (existing.check_in.slice(0, 5) !== timeIn.slice(0, 5)) kept.push(`TIME IN ${sheetTimeLabel(existing.check_in)}`); }
+            else plan.checkIn = timeIn;
+          }
+          if (timeOut) {
+            if (existing?.check_out) { if (existing.check_out.slice(0, 5) !== timeOut.slice(0, 5)) kept.push(`TIME OUT ${sheetTimeLabel(existing.check_out)}`); }
+            else plan.checkOut = timeOut;
+          }
+          if (plan.checkIn && plan.checkOut && plan.checkOut < plan.checkIn) {
+            notes.push("TIME OUT is earlier than TIME IN, so TIME OUT was not recorded.");
+            plan.checkOut = null;
+          }
+          if (plan.checkIn || plan.checkOut) {
+            const schedule = await scheduleFor(date, item.program);
+            plan.status = existing?.status || (plan.checkIn ? checkInStatus(plan.checkIn, schedule.onTimeUntil) : "late");
+            plan.existingId = existing?.id || null;
+            item.attendancePlan = plan;
+            item.attendance = [plan.checkIn && `IN ${sheetTimeLabel(plan.checkIn)}`, plan.checkOut && `OUT ${sheetTimeLabel(plan.checkOut)}`].filter(Boolean).join(" · ") + ` (${plan.status})`;
+          } else if (!kept.length) {
+            item.attendance = "Already recorded";
+          }
+          if (kept.length) notes.push(`The app already has ${kept.join(" and ")} for this date; it was kept.`);
+        }
+      }
+      item.message = notes.join(" ");
+      if (item.status === "matched" && !item.changes.length && !item.attendancePlan) item.status = "unchanged";
+    }
+  }
+
+  const summarize = () => {
+    const rows = sheetResults.flatMap((sheet) => sheet.rows);
+    return {
+      sheets: sheetResults.length,
+      matched: rows.filter((row) => ["matched", "updated"].includes(row.status)).length,
+      unchanged: rows.filter((row) => row.status === "unchanged").length,
+      created: rows.filter((row) => ["new", "created"].includes(row.status)).length,
+      problems: rows.filter((row) => row.status === "problem").length,
+      attendance: rows.filter((row) => row.attendancePlan).length,
+      facilitators: sheetResults.flatMap((sheet) => sheet.facilitator.items).filter((entry) => ["assign", "assigned"].includes(entry.status)).length,
+      newSections: [...newSections.values()].map((entry) => entry.name)
+    };
+  };
+  const publicSheets = () => sheetResults.map((sheet) => ({
+    ...sheet,
+    rows: sheet.rows.map(({ update, parts, attendancePlan, passwordHash, ...row }) => row)
+  }));
+  if (dryRun) return res.json({ dryRun: true, summary: summarize(), sheets: publicSheets() });
+
+  const toCreate = sheetResults.flatMap((sheet) => sheet.rows.filter((row) => row.status === "new").map((row) => ({ row, sheet })));
+  for (let start = 0; start < toCreate.length; start += 8) {
+    await Promise.all(toCreate.slice(start, start + 8).map(async ({ row }) => {
+      row.generatedPassword = generatePassword();
+      row.passwordHash = await hashPasswordAsync(row.generatedPassword);
+    }));
+  }
+  await db.transaction(async () => {
+    for (const entry of newSections.values()) {
+      await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run(entry.name);
+    }
+    const sectionIds = new Map((await db.prepare("SELECT id, name FROM sections").all()).map((item) => [item.name.trim().toLowerCase(), item.id]));
+    for (const sheet of sheetResults) {
+      const sectionId = sectionIds.get(String(sheet.section).trim().toLowerCase());
+      if (!sectionId) continue;
+      for (const entry of sheet.facilitator.items.filter((item) => item.status === "assign")) {
+        if (entry.previousSectionId) {
+          await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ? AND granted_by_user_id = ?").run(entry.previousSectionId, entry.id);
+        }
+        await db.prepare("UPDATE users SET section_id = ? WHERE id = ? AND role = 'facilitator'").run(sectionId, entry.id);
+        entry.status = "assigned";
+      }
+      for (const row of sheet.rows) {
+        if (row.status === "new") {
+          const [created] = await db.prepare(`
+            INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token,
+                               last_name, first_name, middle_name, name_suffix, course, year_level, created_at)
+            VALUES (?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+            RETURNING id
+          `).all(row.email, row.name, row.passwordHash, row.program, sectionId, crypto.randomBytes(24).toString("base64url"),
+            ...namePartValues(row.parts), row.course, row.yearLevel, databaseTimestamp());
+          if (!created) {
+            Object.assign(row, { status: "problem", message: "An account with this email was created at the same time.", generatedPassword: undefined, attendance: "" });
+            continue;
+          }
+          row.studentId = created.id;
+          row.status = "created";
+        } else if (row.status === "matched") {
+          const update = row.update;
+          if (update.section) await db.prepare("DELETE FROM scanner_permissions WHERE student_user_id = ?").run(row.studentId);
+          await db.prepare(`
+            UPDATE users SET course = COALESCE(?, course), year_level = COALESCE(?, year_level), program = COALESCE(?, program),
+                   section_id = CASE WHEN ? = 1 THEN ? ELSE section_id END
+            WHERE id = ? AND role = 'student'
+          `).run(update.course || null, update.yearLevel || null, update.program || null, update.section ? 1 : 0, sectionId, row.studentId);
+          row.status = "updated";
+        }
+        const plan = row.attendancePlan;
+        if (!plan || !row.studentId) continue;
+        const semester = getSemesterNumberForDate(sheet.date);
+        if (plan.existingId) {
+          await db.prepare(`
+            UPDATE attendance SET check_in = COALESCE(check_in, ?), check_out = COALESCE(check_out, ?)
+            WHERE id = ? AND voided_at IS NULL
+          `).run(plan.checkIn, plan.checkOut, plan.existingId);
+        } else {
+          await db.prepare(`
+            INSERT INTO attendance (user_id, session_date, semester, check_in, check_out, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+          `).run(row.studentId, sheet.date, semester, plan.checkIn, plan.checkOut, plan.status);
+        }
+        // Attendance on the sheet date means the student was enrolled by then.
+        const enrolledBy = `${sheet.date} 12:00:00`;
+        await db.prepare("UPDATE users SET created_at = ? WHERE id = ? AND created_at > ?").run(enrolledBy, row.studentId, enrolledBy);
+      }
+    }
+  });
+  const totals = summarize();
+  req.audit = {
+    action: "Imported attendance sheets",
+    details: `${totals.sheets} sheet(s): ${totals.matched} students updated, ${totals.created} created, ${totals.attendance} attendance times recorded, ${totals.facilitators} facilitator(s) assigned, ${totals.problems} row(s) with problems`
+  };
+  res.json({ dryRun: false, summary: totals, sheets: publicSheets() });
 });
 
 // ---------- User management (admin) ----------

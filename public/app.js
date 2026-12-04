@@ -2468,8 +2468,8 @@ function attendanceSheet({ sectionName, facilitators, date, students, times }) {
   const title = `${section} FACILITATOR (${facilitators.length ? facilitators.join(" / ") : "NOT ASSIGNED"})`.toUpperCase();
   const blank = (style) => ({ value: "", style });
   const rows = [
-    { height: 18, cells: [blank(2), { value: title, style: 1 }, blank(1), blank(1), blank(1), { value: "TIME IN", style: 2 }, { value: "TIME OUT", style: 2 }] },
-    { height: 20, cells: [blank(5), { value: `${sheetDateLabel(date)} (Please indicate your time of arrival on the attendance sheet.)`, style: 3 }, blank(3), blank(3), blank(3), blank(3), blank(3)] },
+    { height: 18, cells: [blank(2), { value: title, style: 1 }, blank(1), blank(1), blank(1), blank(1), { value: "TIME IN", style: 2 }, { value: "TIME OUT", style: 2 }] },
+    { height: 20, cells: [blank(5), { value: `${sheetDateLabel(date)} (Please indicate your time of arrival on the attendance sheet.)`, style: 3 }, blank(3), blank(3), blank(3), blank(3), blank(3), blank(3)] },
     ...students.map((student, index) => {
       const time = times.get(student.id) || {};
       return {
@@ -2480,13 +2480,14 @@ function attendanceSheet({ sectionName, facilitators, date, students, times }) {
           { value: student.course || "", style: 5 },
           { value: student.year_level ? Number(student.year_level) : "", style: 4 },
           { value: student.program || "CWTS", style: 5 },
+          { value: student.username || "", style: 5 },
           { value: time.in || "", style: 5 },
           { value: time.out || "", style: 5 }
         ]
       };
     })
   ];
-  return { name: section, widths: [5, 42, 14, 5, 10, 14, 14], merges: ["B1:E1", "B2:G2"], rows };
+  return { name: section, widths: [5, 42, 14, 5, 10, 32, 14, 14], merges: ["B1:F1", "B2:H2"], rows };
 }
 
 function downloadBlob(fileName, blob) {
@@ -2523,7 +2524,7 @@ async function renderPrograms(main) {
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
       <button class="btn btn-primary btn-small program-sheet-all" type="button" data-program-sheet="">Download attendance sheet</button>
     </div>
-    <p class="subtle program-sheet-note">Sheets are Excel files laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, and program. TIME IN and TIME OUT are filled in from the app's records for the sheet date.</p></section>
+    <p class="subtle program-sheet-note">Sheets are Excel files laid out for printing: one tab per section with its facilitator, the date, and each student's course, year, and program. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <div class="program-grid" id="program-lists"></div>`;
   let filtered = [];
   const draw = () => {
@@ -2770,6 +2771,10 @@ function parseCsvText(text) {
 
 // Reads the first worksheet of an .xlsx file (a ZIP of XML files) using the browser's own decompression.
 async function parseXlsx(buffer) {
+  return (await parseXlsxSheets(buffer))[0]?.rows || [];
+}
+
+async function parseXlsxSheets(buffer) {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   let end = -1;
@@ -2808,26 +2813,26 @@ async function parseXlsx(buffer) {
   const xml = (text) => new DOMParser().parseFromString(text, "application/xml");
   const workbook = await readEntry("xl/workbook.xml");
   if (!workbook) throw new Error("This is not an Excel .xlsx file. Save it as .xlsx or .csv.");
-  const firstSheet = xml(workbook).getElementsByTagName("sheet")[0];
-  const relationId = firstSheet?.getAttribute("r:id") ||
-    firstSheet?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
-  let sheetPath = "xl/worksheets/sheet1.xml";
   const relations = await readEntry("xl/_rels/workbook.xml.rels");
-  if (relations && relationId) {
-    const target = [...xml(relations).getElementsByTagName("Relationship")].find((item) => item.getAttribute("Id") === relationId)?.getAttribute("Target");
-    if (target) sheetPath = target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`;
-  }
+  const relationTargets = new Map(relations
+    ? [...xml(relations).getElementsByTagName("Relationship")].map((item) => [item.getAttribute("Id"), item.getAttribute("Target")])
+    : []);
+  const sheetEntries = [...xml(workbook).getElementsByTagName("sheet")].map((element, index) => {
+    const relationId = element.getAttribute("r:id") ||
+      element.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+    const target = relationTargets.get(relationId);
+    const path = target ? (target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`) : `xl/worksheets/sheet${index + 1}.xml`;
+    return { name: element.getAttribute("name") || `Sheet ${index + 1}`, path };
+  });
   const sharedText = await readEntry("xl/sharedStrings.xml");
   const shared = sharedText
     ? [...xml(sharedText).getElementsByTagName("si")].map((item) => [...item.getElementsByTagName("t")].map((part) => part.textContent).join(""))
     : [];
-  const sheet = await readEntry(sheetPath);
-  if (!sheet) throw new Error("The first worksheet could not be found in this Excel file.");
   const columnIndex = (reference) => {
     const letters = (reference.match(/^[A-Z]+/) || ["A"])[0];
     return [...letters].reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0) - 1;
   };
-  return [...xml(sheet).getElementsByTagName("row")].map((rowElement) => {
+  const readRows = (sheet) => [...xml(sheet).getElementsByTagName("row")].map((rowElement) => {
     const row = [];
     [...rowElement.getElementsByTagName("c")].forEach((cellElement, position) => {
       const reference = cellElement.getAttribute("r");
@@ -2841,6 +2846,84 @@ async function parseXlsx(buffer) {
     });
     return Array.from(row, (cell) => cell ?? "");
   });
+  const sheets = [];
+  for (const entry of sheetEntries.length ? sheetEntries : [{ name: "Sheet 1", path: "xl/worksheets/sheet1.xml" }]) {
+    const text = await readEntry(entry.path);
+    if (text) sheets.push({ name: entry.name, rows: readRows(text) });
+  }
+  if (!sheets.length) throw new Error("The first worksheet could not be found in this Excel file.");
+  return sheets;
+}
+
+// ---------- Reading attendance sheets back in ----------
+
+const sheetMonths = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+
+function sheetDateFromText(text) {
+  const match = String(text).toUpperCase().match(/\b(JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER)\s+(\d{1,2}),?\s+(\d{4})\b/);
+  if (!match) return "";
+  return `${match[3]}-${String(sheetMonths.indexOf(match[1]) + 1).padStart(2, "0")}-${match[2].padStart(2, "0")}`;
+}
+
+// A time typed into Excel is stored as a fraction of a day (0.5 = 12:00 PM). It is sent as a
+// 24-hour time, so "1:15" typed without AM/PM is read as afternoon, like the same text would be.
+function sheetCellTime(value) {
+  const text = String(value ?? "").trim();
+  const number = Number(text);
+  if (text && /^[\d.eE+-]+$/.test(text) && Number.isFinite(number) && number >= 0 && number < 1) {
+    const minutes = Math.round(number * 24 * 60) % (24 * 60);
+    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+  }
+  return text;
+}
+
+// Finds blocks laid out like the printable attendance sheet: a heading row with
+// "… FACILITATOR (NAME)" and TIME IN / TIME OUT, a date line, then numbered student rows.
+function attendanceSheetsFromWorkbook(workbook) {
+  const blocks = [];
+  for (const sheet of workbook) {
+    let block = null;
+    sheet.rows.forEach((row, index) => {
+      const cells = row.map((cell) => String(cell ?? "").trim());
+      const headingCell = cells.find((cell) => /\bFACILITATOR\b/i.test(cell));
+      const timeInColumn = cells.findIndex((cell) => /^TIME\s*IN$/i.test(cell));
+      if (headingCell && timeInColumn >= 0) {
+        const match = headingCell.match(/^(.*?)\s*FACILITATORS?\s*[:(]?\s*(.*?)\)?\s*$/i);
+        const timeOutColumn = cells.findIndex((cell) => /^TIME\s*OUT$/i.test(cell));
+        block = {
+          tab: sheet.name,
+          section: (match?.[1] || "").replace(/[-–:]\s*$/, "").trim(),
+          facilitators: (match?.[2] || "").split(/\s*(?:\/|&|;)\s*/).map((name) => name.trim()).filter(Boolean),
+          date: "",
+          timeInColumn,
+          timeOutColumn: timeOutColumn >= 0 ? timeOutColumn : timeInColumn + 1,
+          rows: []
+        };
+        blocks.push(block);
+        return;
+      }
+      if (!block) return;
+      if (!block.date && !block.rows.length) {
+        const date = cells.map(sheetDateFromText).find(Boolean);
+        if (date) { block.date = date; return; }
+      }
+      const name = cells[1] || "";
+      const email = cells.slice(1, block.timeInColumn).find((cell) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cell)) || "";
+      if (!name && !email) return;
+      const extra = cells.slice(2, block.timeInColumn).filter((cell) => cell !== email);
+      block.rows.push({
+        line: index + 1,
+        name,
+        course: extra[0] || "",
+        yearLevel: extra[1] || "",
+        program: extra[2] || "",
+        email,
+        timeIn: sheetCellTime(row[block.timeInColumn]),
+        timeOut: sheetCellTime(row[block.timeOutColumn])
+      });
+    });
+  }
+  return blocks.map(({ timeInColumn, timeOutColumn, ...block }) => block);
 }
 
 const importColumnNames = {
@@ -2913,8 +2996,13 @@ async function readStudentFile(file) {
   const name = file.name.toLowerCase();
   if (name.endsWith(".xls")) throw new Error("Old .xls files are not supported. In Excel, use Save As and choose .xlsx or .csv.");
   if (file.size > 5 * 1024 * 1024) throw new Error("The file is larger than 5 MB. Split it into smaller files.");
-  const table = name.endsWith(".xlsx") ? await parseXlsx(await file.arrayBuffer()) : parseCsvText(await file.text());
-  return studentRowsFromTable(table);
+  if (name.endsWith(".xlsx")) {
+    const workbook = await parseXlsxSheets(await file.arrayBuffer());
+    const sheets = attendanceSheetsFromWorkbook(workbook);
+    if (sheets.length) return { sheets };
+    return studentRowsFromTable(workbook[0].rows);
+  }
+  return studentRowsFromTable(parseCsvText(await file.text()));
 }
 
 function openStudentImport(sections, onDone) {
@@ -2925,14 +3013,15 @@ function openStudentImport(sections, onDone) {
     <details class="import-help"><summary>Which columns does the file need?</summary>
       <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Course (e.g. BSN), Year (1–6), Password.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
+      <p><strong>Attendance sheets</strong> downloaded from <em>CWTS &amp; LTS</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
     </details>
-    <div class="field-row">
-      <label class="field">Student file (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>
-      <label class="field">Section for rows without one<select data-import-section><option value="">None: the file has a Section column</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
+    <div class="field-row" data-import-file-row>
+      <label class="field">Student file or attendance sheet (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>
+      <label class="field" data-import-section-field>Section for rows without one<select data-import-section><option value="">None: the file has a Section column</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
     </div>
     <div class="field-row">
-      <label class="field">Program for rows without one<select data-import-program><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
+      <label class="field"><span data-import-program-label>Program for rows without one</span><select data-import-program><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
       <label class="checkbox-line import-create-sections"><input type="checkbox" data-import-create-sections> Create sections from the file that do not exist yet</label>
     </div>
     <div class="form-error" role="alert" data-import-error></div>
@@ -2940,6 +3029,7 @@ function openStudentImport(sections, onDone) {
   </section>`;
   document.body.appendChild(root);
   let students = [];
+  let sheets = [];
   let finished = false;
   const errorBox = root.querySelector("[data-import-error]");
   const preview = root.querySelector("[data-import-preview]");
@@ -2976,8 +3066,76 @@ function openStudentImport(sections, onDone) {
       <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml(item.program || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td><td>${escapeHtml([item.course, item.yearLevel ? `Year ${item.yearLevel}` : ""].filter(Boolean).join(" · ") || "—")}</td>
       <td>${statusBadge(item)}${item.message ? `<div class="small-note">${escapeHtml(item.message)}</div>` : ""}</td>
       ${showPasswords ? `<td class="file-name">${item.generatedPassword ? `<code>${escapeHtml(item.generatedPassword)}</code>` : item.status === "created" ? "From file" : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+  const setSheetMode = (on) => {
+    root.querySelector("[data-import-section-field]").classList.toggle("hidden", on);
+    root.querySelector("[data-import-program-label]").textContent = on ? "Program for new students without one" : "Program for rows without one";
+  };
+  const sheetStatus = (row) => {
+    const labels = { matched: ["Update", "submitted"], updated: ["Updated", "submitted"], unchanged: ["No change", "not-yet"], new: ["New student", "late"], created: ["Created", "submitted"], problem: ["Problem", "absent"] };
+    const [label, tone] = labels[row.status] || [row.status, ""];
+    return `<span class="badge ${tone}">${label}</span>`;
+  };
+  const facilitatorLine = (sheet) => {
+    const items = sheet.facilitator?.items || [];
+    if (!items.length) return `<span class="subtle">${sheet.facilitator?.names?.length ? "" : "No facilitator named in the heading."}</span>`;
+    return items.map((item) => `<span class="badge ${item.status === "problem" ? "absent" : item.status === "same" ? "not-yet" : "submitted"}">${escapeHtml(item.name)}</span> <span class="small-note">${escapeHtml(item.status === "assigned" ? "Assigned to this section." : item.message)}</span>`).join("<br>");
+  };
+  const sheetTables = (data, showPasswords) => data.sheets.map((sheet) => `<section class="sheet-import-block">
+      <div class="sheet-import-head"><div><h3>${escapeHtml(sheet.section || sheet.tab || "Sheet")}${sheet.sectionStatus === "new" ? ` <span class="badge late">New section</span>` : ""}</h3>
+        <p class="subtle">Tab "${escapeHtml(sheet.tab)}" · ${sheet.date ? escapeHtml(displayDate(sheet.date)) : "no date"} · ${sheet.rows.length} row${sheet.rows.length === 1 ? "" : "s"}</p></div>
+        <div class="sheet-import-facilitator"><span class="small-note">Facilitator</span><div>${facilitatorLine(sheet)}</div></div></div>
+      ${sheet.problems.length ? `<div class="form-error">${sheet.problems.map(escapeHtml).join("<br>")}</div>` : ""}
+      ${sheet.rows.length ? `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Status</th><th>Changes</th><th>Attendance</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${sheet.rows.map((row) => `<tr>
+        <td>${row.line ?? "—"}</td><td class="person">${escapeHtml(row.name || "—")}</td><td>${escapeHtml(row.email || "—")}</td>
+        <td>${sheetStatus(row)}${row.message ? `<div class="small-note">${escapeHtml(row.message)}</div>` : ""}</td>
+        <td>${escapeHtml(row.changes.join("; ") || "—")}</td><td>${escapeHtml(row.attendance || "—")}</td>
+        ${showPasswords ? `<td class="file-name">${row.generatedPassword ? `<code>${escapeHtml(row.generatedPassword)}</code>` : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>` : ""}
+    </section>`).join("");
+  const sheetSummary = (summary) => `<div class="import-summary"><span class="badge submitted">${summary.matched} to update</span><span class="badge late">${summary.created} new</span><span class="badge not-yet">${summary.unchanged} no change</span><span class="badge submitted">${summary.attendance} with times</span><span class="badge submitted">${summary.facilitators} facilitator${summary.facilitators === 1 ? "" : "s"} to assign</span><span class="badge absent">${summary.problems} with problems</span>${summary.newSections.length ? `<span class="badge late">${summary.newSections.length} new section${summary.newSections.length === 1 ? "" : "s"}</span>` : ""}</div>`;
+  const runSheetPreview = async () => {
+    preview.innerHTML = `<div class="loading">Checking ${sheets.length} sheet${sheets.length === 1 ? "" : "s"}…</div>`;
+    try {
+      const data = await request("/api/attendance-sheets/import", { method: "POST", body: { sheets, dryRun: true, ...options() } });
+      const { matched, created, attendance, facilitators, newSections } = data.summary;
+      const work = matched + created + attendance + facilitators + newSections.length;
+      preview.innerHTML = `<p class="subtle">Attendance sheet${sheets.length === 1 ? "" : "s"} found. Review the changes below; nothing is saved until you select Import.</p>
+        ${sheetSummary(data.summary)}${sheetTables(data, false)}
+        <div class="modal-actions import-actions"><button class="btn btn-primary" type="button" data-import-run ${work ? "" : "disabled"}>${work ? "Import attendance sheet" + (sheets.length === 1 ? "" : "s") : "Nothing to import"}</button></div>`;
+      preview.querySelector("[data-import-run]").addEventListener("click", runSheetImport);
+    } catch (error) {
+      preview.innerHTML = "";
+      errorBox.textContent = errorText(error);
+    }
+  };
+  const runSheetImport = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Importing…`;
+    errorBox.textContent = "";
+    try {
+      const data = await request("/api/attendance-sheets/import", { method: "POST", body: { sheets, dryRun: false, ...options() } });
+      finished = true;
+      const generated = data.sheets.flatMap((sheet) => sheet.rows.filter((row) => row.generatedPassword).map((row) => ({ ...row, section: sheet.section })));
+      const { matched, created, attendance, facilitators, problems } = data.summary;
+      root.querySelectorAll(".field-row, .import-help").forEach((element) => element.classList.add("hidden"));
+      preview.innerHTML = `<div class="import-done"><strong>Attendance sheet import finished.</strong> ${matched} student${matched === 1 ? "" : "s"} updated, ${created} created, ${attendance} with times recorded, ${facilitators} facilitator${facilitators === 1 ? "" : "s"} assigned.${problems ? ` ${problems} row${problems === 1 ? "" : "s"} with problems ${problems === 1 ? "was" : "were"} left out.` : ""}</div>
+        ${generated.length ? `<p class="subtle">${generated.length} new student${generated.length === 1 ? "" : "s"} received a generated password. Download the list now and share each password privately: it is not shown again.</p><button class="btn btn-primary btn-small" type="button" data-import-passwords>Download passwords (CSV)</button>` : ""}
+        ${sheetTables(data, generated.length > 0)}
+        <div class="modal-actions import-actions"><button class="btn btn-secondary" type="button" data-close-import>Done</button></div>`;
+      preview.querySelector("[data-import-passwords]")?.addEventListener("click", () => downloadCsv("imported-student-passwords.csv", [
+        ["Name", "Email", "Section", "Password"],
+        ...generated.map((row) => [row.name, row.email, row.section, row.generatedPassword])
+      ]));
+      showToast("Attendance sheet imported.");
+    } catch (error) {
+      errorBox.textContent = errorText(error);
+      button.disabled = false;
+      button.textContent = "Try the import again";
+    }
+  };
   const runPreview = async () => {
     errorBox.textContent = "";
+    if (sheets.length) return runSheetPreview();
     if (!students.length) return;
     preview.innerHTML = `<div class="loading">Checking ${students.length} row${students.length === 1 ? "" : "s"}…</div>`;
     try {
@@ -3023,11 +3181,20 @@ function openStudentImport(sections, onDone) {
   root.querySelector("[data-import-file]").addEventListener("change", async (event) => {
     const file = event.currentTarget.files[0];
     students = [];
+    sheets = [];
+    setSheetMode(false);
     preview.innerHTML = "";
     errorBox.textContent = "";
     if (!file) return;
     try {
-      students = (await readStudentFile(file)).students;
+      const content = await readStudentFile(file);
+      if (content.sheets) {
+        sheets = content.sheets;
+        setSheetMode(true);
+        if (!sheets.some((sheet) => sheet.rows.length)) throw new Error("The attendance sheet has no student rows under the heading.");
+        return await runPreview();
+      }
+      students = content.students;
       if (!students.length) throw new Error("No student rows were found under the header row.");
       await runPreview();
     } catch (error) {

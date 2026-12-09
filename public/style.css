@@ -692,3 +692,7 @@ details > summary { list-style: none; display: inline-flex; align-items: center;
 details > summary::-webkit-details-marker { display: none; }
 details > summary::before { width: 14px; height: 14px; flex: none; background: currentColor; content: ""; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform .15s ease; }
 details[open] > summary::before { transform: rotate(90deg); }
+/* Program list: Export ROTC list (admin) beside Download attendance sheet; they stack on phones. */
+.program-actions { flex-wrap: wrap; justify-content: flex-end; }
+.program-actions .btn { white-space: nowrap; }
+@media (max-width: 540px) { .program-actions { width: 100%; } .program-actions .btn { flex: 1 1 100%; } }

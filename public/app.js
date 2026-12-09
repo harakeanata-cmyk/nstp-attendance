@@ -3178,6 +3178,31 @@ function attendanceSheet({ sectionName, program, facilitators, date, students, t
   return { name: tab, widths: [5, 40, 13, 5, 9, 16, 30, 13, 13], merges: ["B1:G1", "B2:I2"], rows };
 }
 
+// The ROTC student list (admin export): one sheet with each ROTC student's details.
+function rotcListSheet({ students, where, date }) {
+  const headings = ["#", "NAME", "SCHOOL ID", "COURSE", "YEAR", "CATEGORY", "SECTION", "EMAIL / USERNAME"];
+  const blank = (style) => ({ value: "", style });
+  const rows = [
+    { height: 20, cells: [{ value: `ROTC STUDENT LIST · ${where.toUpperCase()}`, style: 3 }, ...headings.slice(1).map(() => blank(3))] },
+    { height: 18, cells: [{ value: `${programFullNames.ROTC} · ${students.length} student${students.length === 1 ? "" : "s"} · as of ${sheetDateLabel(date)}`, style: 2 }, ...headings.slice(1).map(() => blank(2))] },
+    { height: 18, cells: headings.map((value) => ({ value, style: 1 })) },
+    ...students.map((student, index) => ({
+      height: 20,
+      cells: [
+        { value: index + 1, style: 4 },
+        { value: sheetStudentName(student), style: 5 },
+        { value: student.student_number || "", style: 5 },
+        { value: student.course || "", style: 5 },
+        { value: student.year_level ? Number(student.year_level) : "", style: 4 },
+        { value: student.category || "", style: 5 },
+        { value: student.section_name || "", style: 5 },
+        { value: student.username || "", style: 5 }
+      ]
+    }))
+  ];
+  return { name: "ROTC list", widths: [5, 38, 14, 12, 6, 16, 22, 32], merges: ["A1:H1", "A2:H2"], rows, freezeRows: 3, titleRows: 3 };
+}
+
 function downloadBlob(fileName, blob) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
@@ -3217,7 +3242,7 @@ async function renderPrograms(main) {
     </div>
     <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS, LTS, and ROTC are never mixed) with its facilitator, the date, and each student's course, year, program, category, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
-      <button class="btn btn-primary btn-small program-sheet-all" type="button">${icons.download}<span>Download attendance sheet</span></button></div>
+      <div class="panel-actions program-actions">${admin ? `<button class="btn btn-secondary btn-small program-rotc-export" type="button">${icons.download}<span>Export ROTC list</span></button>` : ""}<button class="btn btn-primary btn-small program-sheet-all" type="button">${icons.download}<span>Download attendance sheet</span></button></div></div>
       <div id="program-list"></div></section>`;
   let filtered = [];
   const programOrder = (student) => Math.max(0, programList.indexOf(student.program || "CWTS"));
@@ -3252,6 +3277,31 @@ async function renderPrograms(main) {
       ? `<div class="table-wrap"><table class="program-table"><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Category</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${groupStudents(filtered).map((group) => `<tr class="program-group-row"><td colspan="9"><strong>${escapeHtml(group.sectionName)}</strong> · <span class="badge">${escapeHtml(group.program)}</span> · ${group.students.length} student${group.students.length === 1 ? "" : "s"}</td></tr>${group.students.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${student.category ? `<span class="category-tag">${escapeHtml(student.category)}</span>` : "—"}</td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}`).join("")}</tbody></table></div>`
       : `<div class="empty">No ${program || ""} students${query || section || program || category ? " match these choices" : " yet"}.</div>`;
     main.querySelector(".program-sheet-all").disabled = !filtered.length;
+    const rotcButton = main.querySelector(".program-rotc-export");
+    if (rotcButton) {
+      rotcButton.disabled = !rotcStudents().length;
+      rotcButton.title = rotcButton.disabled ? "No ROTC students match these choices." : "";
+    }
+  };
+  // ROTC students matching the section, category, and search choices (the Program choice is ignored).
+  const rotcStudents = () => {
+    const { section, category } = choice();
+    const query = document.getElementById("program-search").value.trim().toLowerCase();
+    return students.filter((student) => student.program === "ROTC" && (!section || student.section_name === section) &&
+      (!category || (category === "none" ? !student.category : student.category === category)) &&
+      (!query || `${student.full_name} ${sheetStudentName(student)} ${student.username} ${student.student_number || ""} ${student.course || ""} ${student.category || ""}`.toLowerCase().includes(query)))
+      .sort((a, b) => (a.section_name || "~").localeCompare(b.section_name || "~") || sheetStudentName(a).localeCompare(sheetStudentName(b)));
+  };
+  const exportRotc = (button) => {
+    const list = rotcStudents();
+    if (!list.length) return;
+    const { section, category } = choice();
+    const where = [section || "All sections", category === "none" ? "No category" : category].filter(Boolean).join(" · ");
+    const slug = (text) => text && text.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+    const parts = ["rotc-list", slug(section), slug(category === "none" ? "no-category" : category), today].filter(Boolean);
+    downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook([rotcListSheet({ students: list, where, date: today })]));
+    showToast(`ROTC list ready: ${list.length} student${list.length === 1 ? "" : "s"}.`);
+    button.blur();
   };
   const downloadSheet = async (button) => {
     if (!button || button.disabled) return;
@@ -3287,6 +3337,7 @@ async function renderPrograms(main) {
     }
   };
   main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
+  main.querySelector(".program-rotc-export")?.addEventListener("click", (event) => exportRotc(event.currentTarget));
   document.getElementById("program-search").addEventListener("input", draw);
   document.getElementById("program-filter").addEventListener("change", draw);
   document.getElementById("program-category").addEventListener("change", draw);

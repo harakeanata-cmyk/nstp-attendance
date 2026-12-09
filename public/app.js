@@ -127,15 +127,15 @@ const iconPaths = {
 const programList = ["CWTS", "LTS", "ROTC"];
 const programFullNames = { CWTS: "Civic Welfare Training Service", LTS: "Literacy Training Service", ROTC: "Reserve Officers' Training Corps" };
 const studentCategoryList = [
-  { name: "Sports", program: null },
-  { name: "Catechism", program: "LTS" },
-  { name: "Socio-cultural", program: "CWTS" },
-  { name: "Working student", program: "CWTS" }
+  { name: "Sports", programs: ["CWTS", "ROTC"] },
+  { name: "Catechism", programs: ["LTS"] },
+  { name: "Socio-cultural", programs: ["CWTS"] },
+  { name: "Working student", programs: ["CWTS"] }
 ];
 const studentCategoryNames = studentCategoryList.map((item) => item.name);
 
-function categoryFixedProgram(category) {
-  return studentCategoryList.find((item) => item.name === category)?.program || null;
+function categoryPrograms(category) {
+  return studentCategoryList.find((item) => item.name === category)?.programs || null;
 }
 
 function programOptions(selected = "CWTS") {
@@ -143,22 +143,23 @@ function programOptions(selected = "CWTS") {
 }
 
 function categoryOptions(selected = "") {
-  return `<option value="">None</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}" ${item.name === selected ? "selected" : ""}>${escapeHtml(item.name)}${item.program ? ` (${item.program})` : ""}</option>`).join("")}`;
+  return `<option value="">None</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}" ${item.name === selected ? "selected" : ""}>${escapeHtml(item.name)} (${item.programs.join(", ")})</option>`).join("")}`;
 }
 
 // Keeps a program drop-down and a category drop-down in step: choosing Catechism switches the
-// program to LTS, and choosing a program the category does not belong to clears the category.
+// program to LTS (Sports from LTS to CWTS), and choosing a program the category does not allow
+// clears the category.
 function linkCategoryToProgram(form) {
   const program = form.querySelector("select[name='program']");
   const category = form.querySelector("select[name='category']");
   if (!program || !category) return;
   category.addEventListener("change", () => {
-    const fixed = categoryFixedProgram(category.value);
-    if (fixed && program.value !== fixed) program.value = fixed;
+    const allowed = categoryPrograms(category.value);
+    if (allowed && !allowed.includes(program.value)) program.value = allowed[0];
   });
   program.addEventListener("change", () => {
-    const fixed = categoryFixedProgram(category.value);
-    if (fixed && program.value !== fixed) category.value = "";
+    const allowed = categoryPrograms(category.value);
+    if (allowed && !allowed.includes(program.value)) category.value = "";
   });
 }
 
@@ -2117,7 +2118,7 @@ async function renderRoster(main) {
         </div>
         <div class="field-row" id="account-category-row">
           <label class="field">Category (optional)<select name="category">${categoryOptions()}</select></label>
-          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
+          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports is under CWTS or ROTC.</p>
         </div>
         <div class="field-row">
         <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
@@ -2152,7 +2153,7 @@ async function renderRoster(main) {
         </div>
         <div class="field-row">
           <label class="field">Category (optional)<select name="category">${categoryOptions()}</select></label>
-          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
+          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports is under CWTS or ROTC.</p>
         </div>
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
@@ -3210,7 +3211,7 @@ async function renderPrograms(main) {
         ? `<option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`
         : `<option value="">${escapeHtml(state.user.sectionName || "Your section")}</option>`}</select></label>
       <label class="search-field" for="program-filter">Program<select id="program-filter"><option value="">All programs</option>${programList.map((program) => `<option value="${program}">${program}</option>`).join("")}</select></label>
-      <label class="search-field" for="program-category">Category<select id="program-category"><option value="">All categories</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)}${item.program ? ` (${item.program})` : ""}</option>`).join("")}<option value="none">No category</option></select></label>
+      <label class="search-field" for="program-category">Category<select id="program-category"><option value="">All categories</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)} (${item.programs.join(", ")})</option>`).join("")}<option value="none">No category</option></select></label>
       <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
     </div>
@@ -3360,7 +3361,7 @@ function userFormFields(user, sections) {
     </div>
     <div class="field-row" data-edit-student-only>
       <label class="field">Category (optional)<select name="category">${categoryOptions(user.category || "")}</select></label>
-      <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
+      <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports is under CWTS or ROTC.</p>
     </div>
     <div class="field-row">
       <label class="field" data-edit-section>Section<select name="sectionId">${sectionOptions}</select></label>
@@ -3729,7 +3730,7 @@ function openStudentImport(sections, onDone) {
   root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
     <details class="import-help"><summary>Which columns does the file need?</summary>
-      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS, LTS, or ROTC), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS.</p>
+      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS, LTS, or ROTC), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS. Sports is for CWTS or ROTC only.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
       <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>

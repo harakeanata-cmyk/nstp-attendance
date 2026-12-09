@@ -1033,14 +1033,14 @@ function validNameParts(body) {
 const courseRule = "Course can use letters, digits, spaces, and - . / & (up to 30 characters), e.g. BSN or BSED-MATH.";
 const yearLevelRule = "Year level must be a number from 1 to 6.";
 // NSTP programs, and the student categories under them. Catechism belongs to LTS; Socio-cultural
-// and Working student belong to CWTS; Sports students can be in any program.
+// and Working student belong to CWTS; Sports students can be in CWTS or ROTC (not LTS).
 const programNames = ["CWTS", "LTS", "ROTC"];
 const programRule = "Choose CWTS, LTS, or ROTC.";
 const studentCategories = [
-  { name: "Sports", program: null },
-  { name: "Catechism", program: "LTS" },
-  { name: "Socio-cultural", program: "CWTS" },
-  { name: "Working student", program: "CWTS" }
+  { name: "Sports", programs: ["CWTS", "ROTC"] },
+  { name: "Catechism", programs: ["LTS"] },
+  { name: "Socio-cultural", programs: ["CWTS"] },
+  { name: "Working student", programs: ["CWTS"] }
 ];
 const categoryRule = "Category must be Sports, Catechism, Socio-cultural, or Working student (or left blank).";
 
@@ -1056,17 +1056,31 @@ function normalizeCategory(value) {
   return null;
 }
 
-function categoryProgram(category) {
-  return studentCategories.find((item) => item.name === category)?.program || null;
+function categoryPrograms(category) {
+  return studentCategories.find((item) => item.name === category)?.programs || null;
 }
 
-// The program a student ends up in: the category's own program when it has one. A different
-// program written alongside it is refused, so a Catechism student can never be filed under CWTS.
-function programWithCategory(program, category) {
+// The program a category always sets (Catechism → LTS), or null when it allows more than one.
+function categoryProgram(category) {
+  const programs = categoryPrograms(category);
+  return programs && programs.length === 1 ? programs[0] : null;
+}
+
+// The program a student ends up in: the category's own program when it has one. A program the
+// category does not allow is refused, so a Catechism student can never be filed under CWTS and a
+// Sports student never under LTS. `fallback` is the program used when none is written (the
+// student's current program, or the default for new students).
+function programWithCategory(program, category, fallback = "") {
+  const allowed = categoryPrograms(category);
+  if (!allowed) return { program: program || "" };
   const fixed = categoryProgram(category);
-  if (!fixed) return { program: program || "" };
-  if (program && program !== fixed) return { error: `${category} belongs to ${fixed}. Choose ${fixed} as the program, or another category.` };
-  return { program: fixed };
+  const effective = program || (fixed ? "" : fallback);
+  if (effective && !allowed.includes(effective)) {
+    return fixed
+      ? { error: `${category} belongs to ${fixed}. Choose ${fixed} as the program, or another category.` }
+      : { error: `${category} is only for ${allowed.join(" or ")} students. Choose ${allowed.join(" or ")} as the program, or another category.` };
+  }
+  return { program: fixed || program || "" };
 }
 
 function normalizeCourse(value) {
@@ -1326,7 +1340,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
   const role = isFacilitator ? "student" : body.role;
   const category = role === "student" ? normalizeCategory(body.category) : "";
   if (category === null) return res.status(400).json({ error: categoryRule });
-  const resolvedProgram = programWithCategory(body.program === undefined || body.program === "" ? "" : body.program, category);
+  const resolvedProgram = programWithCategory(body.program === undefined || body.program === "" ? "" : body.program, category, "CWTS");
   if (resolvedProgram.error) return res.status(400).json({ error: resolvedProgram.error });
   const program = resolvedProgram.program || "CWTS";
   if (role === "student" && !programNames.includes(program)) return res.status(400).json({ error: programRule });
@@ -1502,7 +1516,7 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
       category = "";
       programValue = "ROTC";
     }
-    const resolvedProgram = category === null || programValue === null ? { program: programValue } : programWithCategory(programValue, category);
+    const resolvedProgram = category === null || programValue === null ? { program: programValue } : programWithCategory(programValue, category, defaultProgram);
     const program = programValue === null ? null : resolvedProgram.error ? programValue : resolvedProgram.program || defaultProgram;
     const sectionName = importText(row.section, 80) || defaultSection;
     const studentNumber = normalizeStudentNumber(importText(row.studentNumber, 60));
@@ -1829,7 +1843,7 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
         // A category written on the sheet sets its program; with no category written, the student's own
         // category still decides, so a program that does not fit it is not applied.
         const keptCategory = category || student.category || "";
-        const resolved = programWithCategory(program || "", keptCategory);
+        const resolved = programWithCategory(program || "", keptCategory, student.program);
         let newProgram = program;
         if (resolved.error) {
           notes.push(category ? `${resolved.error} The category and program were not changed.` : `${resolved.error} The program was not changed.`);
@@ -1855,7 +1869,7 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
         item.status = "new";
         item.parts = parts;
         item.name = fullNameFromParts(parts);
-        const resolved = programWithCategory(program || "", category || "");
+        const resolved = programWithCategory(program || "", category || "", defaultProgram);
         if (resolved.error) { notes.push(`${resolved.error} The category was left blank.`); category = ""; }
         item.program = (resolved.error ? program : resolved.program) || defaultProgram;
         item.category = category || null;
@@ -2230,7 +2244,7 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
   const role = body.role === undefined ? user.role : body.role;
   const category = role !== "student" ? "" : body.category === undefined ? user.category || "" : normalizeCategory(body.category);
   if (category === null) return res.status(400).json({ error: categoryRule });
-  const resolvedProgram = programWithCategory(body.program === undefined || body.program === "" ? "" : body.program, category);
+  const resolvedProgram = programWithCategory(body.program === undefined || body.program === "" ? "" : body.program, category, user.program || "CWTS");
   if (role === "student" && resolvedProgram.error) return res.status(400).json({ error: resolvedProgram.error });
   const program = resolvedProgram.program || user.program || "CWTS";
   const sectionValue = body.sectionId === undefined ? user.section_id : body.sectionId === "" || body.sectionId === null ? null : Number(body.sectionId);

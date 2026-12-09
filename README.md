@@ -51,6 +51,10 @@ Admins can send archived assignments straight to the school NAS (Synology, QNAP,
 
 Archive an assignment from **Assignments** or **Index**, then use **Send to NAS** (or **Send all archived to NAS**) in **Archives**. Every upload, including failed ones and the reason, is listed under **Sent to NAS** and in **Audit history**. Archives stay in the app until you delete them, so check the NAS copy before deleting.
 
+## Change records
+
+Dated records of what changed in the system, with guidelines for each change, are kept in [docs/changes](docs/changes/) (for example [December 9, 2026](docs/changes/2026-12-09.md)).
+
 ## Keeping collaborator copies in sync
 
 The shared VS Code workspace settings fetch GitHub updates every three minutes, so incoming commits appear in Source Control. Auto-fetch does not overwrite local files; each collaborator still needs to use **Pull** or **Sync Changes** to apply updates safely.

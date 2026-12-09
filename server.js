@@ -590,12 +590,6 @@ function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
-// Connection check for the online/offline indicator: answers without a session or database work.
-app.get("/api/ping", (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, time: Date.now() });
-});
-
 app.use("/api", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   const bearer = req.path.startsWith("/mobile/")

@@ -194,121 +194,6 @@ function escapeHtml(value) {
   })[character]);
 }
 
-// ---------- Online / offline indicator ----------
-// The browser's online/offline events give the first signal; a small /api/ping every few seconds confirms that
-// the server can really be reached (Wi-Fi without internet still counts as offline). Every API call also reports
-// whether it got through, so the indicator changes the moment a request fails or succeeds.
-const connection = { status: navigator.onLine === false ? "offline" : "checking", latency: null, checkedAt: null, since: Date.now(), timer: null, checking: null, retryAt: null };
-const connectionPollMs = { online: 20000, offline: 5000 };
-
-function connectionLabel() {
-  return connection.status === "online" ? "Online" : connection.status === "offline" ? "Offline" : "Checking…";
-}
-
-function connectionDetail() {
-  if (connection.status === "online") {
-    return `Connected to the server${connection.latency != null ? ` · ${connection.latency} ms` : ""}${connection.checkedAt ? ` · checked ${new Date(connection.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}` : ""}`;
-  }
-  if (connection.status === "offline") return navigator.onLine === false ? "This device has no internet connection." : "The server cannot be reached.";
-  return "Checking the connection…";
-}
-
-function connectionIndicatorMarkup() {
-  return `<span class="connection-status is-${connection.status}" data-connection-status role="status" aria-live="polite" title="${escapeHtml(connectionDetail())}"><span class="connection-dot" aria-hidden="true"></span><span class="connection-label">${connectionLabel()}</span></span>`;
-}
-
-function drawConnection() {
-  document.querySelectorAll("[data-connection-status]").forEach((element) => {
-    element.className = `connection-status is-${connection.status}`;
-    element.title = connectionDetail();
-    element.querySelector(".connection-label").textContent = connectionLabel();
-  });
-  document.documentElement.dataset.connection = connection.status;
-  let banner = document.getElementById("connection-banner");
-  if (connection.status === "offline") {
-    if (!banner) {
-      banner = document.createElement("div");
-      banner.id = "connection-banner";
-      banner.setAttribute("role", "alert");
-      document.body.appendChild(banner);
-    }
-    if (!banner.classList.contains("is-offline")) {
-      banner.className = "connection-banner is-offline";
-      banner.setAttribute("role", "alert");
-      banner.innerHTML = `<span class="connection-dot" aria-hidden="true"></span><span class="connection-banner-text"><strong>You're offline.</strong> <span data-connection-detail></span> Changes can't be saved until the connection is back.</span><span class="connection-banner-retry" aria-hidden="true"></span><button type="button" class="connection-banner-button" data-connection-retry>Retry now</button>`;
-      banner.querySelector("[data-connection-retry]").addEventListener("click", (event) => {
-        event.currentTarget.textContent = "Checking…";
-        checkConnection().finally(() => { const button = banner.querySelector("[data-connection-retry]"); if (button) button.textContent = "Retry now"; });
-      });
-    }
-    const seconds = connection.retryAt ? Math.max(0, Math.ceil((connection.retryAt - Date.now()) / 1000)) : 0;
-    banner.querySelector("[data-connection-detail]").textContent = connectionDetail();
-    banner.querySelector(".connection-banner-retry").textContent = connection.checking ? "Checking…" : seconds ? `Retrying in ${seconds}s` : "Retrying…";
-  } else if (banner && !banner.classList.contains("is-back")) {
-    banner.className = "connection-banner is-back";
-    banner.setAttribute("role", "status");
-    banner.innerHTML = `<span class="connection-dot" aria-hidden="true"></span><span class="connection-banner-text"><strong>Back online.</strong> The connection to the server is working again.</span>`;
-    setTimeout(() => {
-      if (connection.status !== "offline" && banner.isConnected) {
-        banner.classList.add("is-leaving");
-        setTimeout(() => { if (connection.status !== "offline") banner.remove(); }, 260);
-      }
-    }, 3000);
-  }
-}
-
-function setConnection(status, details = {}) {
-  const changed = status !== connection.status;
-  Object.assign(connection, details, { status });
-  if (changed) connection.since = Date.now();
-  drawConnection();
-  if (changed || !connection.timer) scheduleConnectionCheck();
-}
-
-function scheduleConnectionCheck() {
-  clearTimeout(connection.timer);
-  const wait = connection.status === "offline" ? connectionPollMs.offline : connectionPollMs.online;
-  connection.retryAt = Date.now() + wait;
-  connection.timer = setTimeout(() => checkConnection(), wait);
-}
-
-async function checkConnection() {
-  if (connection.checking) return connection.checking;
-  connection.checking = (async () => {
-    if (navigator.onLine === false) {
-      setConnection("offline", { latency: null, checkedAt: Date.now() });
-      return;
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const started = performance.now();
-    try {
-      const response = await fetch(`/api/ping?t=${Date.now()}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
-      const reply = await response.json().catch(() => null);
-      if (!response.ok || !reply?.ok) throw new Error(String(response.status));
-      setConnection("online", { latency: Math.round(performance.now() - started), checkedAt: Date.now() });
-    } catch {
-      setConnection("offline", { latency: null, checkedAt: Date.now() });
-    } finally {
-      clearTimeout(timeout);
-    }
-  })().finally(() => {
-    connection.checking = null;
-    scheduleConnectionCheck();
-  });
-  return connection.checking;
-}
-
-function startConnectionMonitor() {
-  window.addEventListener("online", () => { setConnection("checking"); checkConnection(); });
-  window.addEventListener("offline", () => setConnection("offline", { latency: null, checkedAt: Date.now() }));
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkConnection(); });
-  // Keep the "Retrying in …s" countdown moving while offline.
-  setInterval(() => { if (connection.status === "offline") drawConnection(); }, 1000);
-  drawConnection();
-  checkConnection();
-}
-
 async function request(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body instanceof FormData) {
@@ -326,9 +211,7 @@ async function request(url, options = {}) {
   let response;
   try {
     response = await fetch(url, { ...options, headers, credentials: "same-origin", signal: controller.signal });
-    if (connection.status !== "online") setConnection("online", { checkedAt: Date.now() });
   } catch (error) {
-    if (error.name !== "AbortError" || navigator.onLine === false) checkConnection();
     throw new Error(error.name === "AbortError"
       ? "The server took too long to respond. Check your connection and try again."
       : "Unable to reach the server. Check your connection and try again.");
@@ -719,7 +602,7 @@ async function renderPortal() {
     <header class="topbar">
       <div class="topbar-row">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
-      <div class="account">${connectionIndicatorMarkup()}${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
+      <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
       <nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav>
     </header>
@@ -4446,5 +4329,4 @@ new MutationObserver(() => {
   });
 }).observe(document.body, { childList: true, subtree: true });
 
-startConnectionMonitor();
 boot();

@@ -57,10 +57,6 @@ The shared VS Code workspace settings fetch GitHub updates every three minutes, 
 
 Workspace modules are tracked in the page URL. The app opens to Attendance by default; browser Back and Forward within the app return to the previous module, and reloading keeps the current module open. Returning to the app through browser Back or Forward requires a fresh sign-in for every role. API responses and the app document are sent with `Cache-Control: no-store`. The app requests the browser's standard confirmation before a reload or full-page navigation. Browsers may suppress this prompt until the page has received user interaction, control the wording themselves, and do not allow a site to trigger reload confirmations on other websites.
 
-## Connection indicator
-
-The top bar shows whether the app can reach the server: **Online** (green, with the response time and last check when hovered), **Checking…**, or **Offline** (red). The browser's online/offline signal switches it at once, and a small check of the server (`/api/ping`) runs every 20 seconds, and every 5 seconds while offline, so Wi-Fi without internet also shows as offline. Every request the app makes also updates it. While offline, a banner says changes can't be saved, counts down to the next retry, and has **Retry now**; when the connection returns it shows **Back online** for a few seconds.
-
 ## Attendance policy
 
 - The QR/barcode scanner accepts attendance on any calendar day. Students can check in and out once per date.

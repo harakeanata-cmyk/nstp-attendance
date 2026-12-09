@@ -803,8 +803,8 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
   .school-year-bar select { flex: 1 1 100%; min-width: 0; }
   .school-year-bar .btn { margin-left: 0; width: 100%; }
 }
-.accounts-tools .accounts-export { min-height: 38px; }
-@media (max-width: 640px) { .accounts-tools .accounts-export { width: 100%; } }
+.account-file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 640px) { .account-file-actions { width: 100%; } .account-file-actions .btn { flex: 1 1 auto; } }
 
 /* Online / offline indicator */
 .connection-status { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 6px 12px 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-soft); background: var(--paper); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: default; transition: color .2s ease, background-color .2s ease, border-color .2s ease; }

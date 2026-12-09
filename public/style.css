@@ -803,3 +803,5 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
   .school-year-bar select { flex: 1 1 100%; min-width: 0; }
   .school-year-bar .btn { margin-left: 0; width: 100%; }
 }
+.accounts-tools .accounts-export { min-height: 38px; }
+@media (max-width: 640px) { .accounts-tools .accounts-export { width: 100%; } }

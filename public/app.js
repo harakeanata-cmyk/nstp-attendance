@@ -2381,7 +2381,7 @@ async function renderRoster(main) {
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
-  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
+  const accountRows = users.map((user) => `<tr data-user-id="${escapeHtml(user.id)}" data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
     <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
     ${admin ? `<td><div class="row-actions"><button class="btn btn-secondary btn-small" type="button" data-edit-user="${user.id}">Edit</button><button class="btn btn-secondary btn-small" type="button" data-reset-password="${user.id}">Password</button>${user.id === state.user.id ? "" : `<button class="btn btn-danger btn-small" type="button" data-delete-user="${user.id}">Delete</button>`}</div></td>` : ""}
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
@@ -2422,7 +2422,7 @@ async function renderRoster(main) {
     ${facilitatorPanel}
     ${unassignedPanel}
     <section class="panel"><div class="panel-head accounts-panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p id="accounts-count">${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div>
-      <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}</div>
+      <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}</div>
     </div>
       ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
     </section><div id="qr-modal-root"></div>`;
@@ -2465,6 +2465,28 @@ async function renderRoster(main) {
     empty.textContent = query ? "No accounts match your search." : `No ${noun}s found.`;
     document.getElementById("accounts-count").textContent = `${visibleCount} ${role === "all" && admin ? "total account" : noun}${visibleCount === 1 ? "" : "s"}`;
   };
+  // Exports the accounts the list is showing (role filter and search applied) as an Excel file.
+  document.getElementById("accounts-export")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const shown = new Set([...document.querySelectorAll("#accounts-table-body tr:not(.hidden)")].map((row) => row.dataset.userId));
+    const list = users.filter((user) => shown.has(String(user.id)));
+    if (!list.length) {
+      showToast("No accounts match these choices.", "bad");
+      return;
+    }
+    const roleChoice = document.getElementById("accounts-role-filter")?.value || "all";
+    const query = document.getElementById("accounts-search")?.value.trim() || "";
+    const date = state.today || new Date().toISOString().slice(0, 10);
+    const scope = admin
+      ? (roleChoice === "all" ? "All accounts" : `${roleChoice[0].toUpperCase()}${roleChoice.slice(1)}s`)
+      : `Students in ${state.user.sectionName || "your section"}`;
+    const where = [scope, query ? `search "${query}"` : ""].filter(Boolean).join(" · ");
+    const slug = (text) => text && text.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+    const parts = [admin ? "accounts" : "section-students", admin && roleChoice !== "all" ? `${roleChoice}s` : "", admin ? "" : slug(state.user.sectionName || ""), query ? "search" : "", date].filter(Boolean);
+    downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook([accountListSheet({ users: list, where, date, admin })]));
+    showToast(`Export ready: ${list.length} account${list.length === 1 ? "" : "s"}.`);
+    button.blur();
+  });
   document.getElementById("accounts-role-filter")?.addEventListener("change", applyAccountFilters);
   document.getElementById("accounts-search")?.addEventListener("input", applyAccountFilters);
   document.querySelectorAll("[data-assign-student]").forEach((button) => button.addEventListener("click", async () => {
@@ -3424,6 +3446,41 @@ function rotcListSheet({ students, where, date }) {
     }))
   ];
   return { name: "ROTC list", widths: [5, 38, 14, 12, 6, 16, 22, 32], merges: ["A1:H1", "A2:H2"], rows, freezeRows: 3, titleRows: 3 };
+}
+
+// The User management export: one sheet listing each account shown (no passwords).
+function accountListSheet({ users, where, date, admin }) {
+  const headings = ["#", "NAME", "EMAIL / USERNAME", ...(admin ? ["ROLE"] : []), "SECTION", "PROGRAM", "CATEGORY", "SCHOOL ID", "COURSE", "YEAR", "SCANNER ACCESS"];
+  const last = String.fromCharCode(64 + headings.length);
+  const blank = (style) => ({ value: "", style });
+  const sorted = [...users].sort((a, b) => (admin ? ["admin", "facilitator", "student"].indexOf(a.role) - ["admin", "facilitator", "student"].indexOf(b.role) : 0) ||
+    (a.section_name || "~").localeCompare(b.section_name || "~") || sheetStudentName(a).localeCompare(sheetStudentName(b)));
+  const rows = [
+    { height: 20, cells: [{ value: `${admin ? "NSTP ACCOUNTS" : "NSTP SECTION STUDENTS"} · ${where.toUpperCase()}`, style: 3 }, ...headings.slice(1).map(() => blank(3))] },
+    { height: 18, cells: [{ value: `${sorted.length} account${sorted.length === 1 ? "" : "s"} · as of ${sheetDateLabel(date)}`, style: 2 }, ...headings.slice(1).map(() => blank(2))] },
+    { height: 18, cells: headings.map((value) => ({ value, style: 1 })) },
+    ...sorted.map((user, index) => {
+      const student = user.role === "student";
+      return {
+        height: 20,
+        cells: [
+          { value: index + 1, style: 4 },
+          { value: student ? sheetStudentName(user) : user.full_name || "", style: 5 },
+          { value: user.username || "", style: 5 },
+          ...(admin ? [{ value: user.role ? `${user.role[0].toUpperCase()}${user.role.slice(1)}` : "", style: 5 }] : []),
+          { value: user.section_name || "", style: 5 },
+          { value: student ? user.program || "CWTS" : "", style: 5 },
+          { value: student ? user.category || "" : "", style: 5 },
+          { value: student ? user.student_number || "" : "", style: 5 },
+          { value: student ? user.course || "" : "", style: 5 },
+          { value: student && user.year_level ? Number(user.year_level) : "", style: 4 },
+          { value: student ? (user.canScan ? "Authorized" : "Viewer") : "", style: 5 }
+        ]
+      };
+    })
+  ];
+  const widths = [5, 36, 34, ...(admin ? [13] : []), 20, 10, 16, 14, 12, 6, 15];
+  return { name: admin ? "Accounts" : "Section students", widths, merges: [`A1:${last}1`, `A2:${last}2`], rows, freezeRows: 3, titleRows: 3 };
 }
 
 function downloadBlob(fileName, blob) {

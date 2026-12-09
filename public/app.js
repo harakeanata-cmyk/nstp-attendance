@@ -117,7 +117,10 @@ const iconPaths = {
   programs: `<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>`,
   audit: `<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.27"/><path d="M3 3v5.27h5.27"/><path d="M12 7v5l4 2"/>`,
   sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>`,
-  moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`
+  moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`,
+  download: `<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`,
+  upload: `<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/>`,
+  logout: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`
 };
 
 // NSTP programs and the student categories under them (the server applies the same rules).
@@ -178,7 +181,10 @@ const icons = {
   programs: svgIcon(iconPaths.programs),
   audit: svgIcon(iconPaths.audit),
   sun: svgIcon(iconPaths.sun),
-  moon: svgIcon(iconPaths.moon)
+  moon: svgIcon(iconPaths.moon),
+  download: svgIcon(iconPaths.download),
+  upload: svgIcon(iconPaths.upload),
+  logout: svgIcon(iconPaths.logout)
 };
 
 function escapeHtml(value) {
@@ -525,13 +531,15 @@ async function renderPortal() {
   applyTheme(savedTheme());
   appRoot.innerHTML = `
     <header class="topbar">
+      <div class="topbar-row">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
-      <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small">Sign out</button></div>
+      <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
+      </div>
+      <nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav>
     </header>
     ${state.demoSessionRole ? `<div class="demo-banner">Demo ${escapeHtml(state.demoSessionRole)} session: changes may update this installation's demo data.</div>` : ""}
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
-      <aside class="sidebar" aria-label="${escapeHtml(state.user.role)} workspace"><div class="nav-label">Workspace</div><nav class="nav-list" aria-label="Workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>${key === "submissions" && state.activeView === "submissions" ? `<div class="nav-sub" role="group" aria-label="Assignments menu">${submissionTabs().map(([tab, tabLabel]) => `<button type="button" class="nav-subitem ${state.activeView === "submissions" && tab === state.activeSubmissionTab ? "active" : ""}" data-subtab="${tab}">${tabLabel}</button>`).join("")}</div>` : ""}`).join("")}</nav></aside>
       <div class="main-stage is-loading"><section id="main-content" class="main-content"></section>${viewSkeletonMarkup()}</div>
     </div>
     <div id="student-report-modal-root"></div>`;
@@ -863,7 +871,7 @@ async function renderOverview(main) {
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
         <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
-        <button class="btn btn-primary btn-small" type="button" data-export-report>Export overall report</button></div></div>
+        <button class="btn btn-primary btn-small" type="button" data-export-report>${icons.download}<span>Export overall report</span></button></div></div>
       <div data-analytics-body></div>
     </section>`}
     <section class="panel">
@@ -879,7 +887,7 @@ async function renderOverview(main) {
     analyticsPanel.querySelector("[data-analytics-semester]").addEventListener("change", (event) => loadAnalytics(main, event.currentTarget.value));
     analyticsPanel.querySelector("[data-export-report]").addEventListener("click", async (event) => {
       const button = event.currentTarget;
-      const label = button.textContent;
+      const label = button.innerHTML;
       button.style.width = `${button.getBoundingClientRect().width}px`;
       button.disabled = true;
       button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing…`;
@@ -889,7 +897,7 @@ async function renderOverview(main) {
       } catch (error) {
         showToast(errorText(error), "bad");
       } finally {
-        button.textContent = label;
+        button.innerHTML = label;
         button.style.width = "";
         button.disabled = false;
       }
@@ -1595,12 +1603,12 @@ async function renderAttendance(main) {
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
     ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
       <div class="code-grid">
-        <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">Download QR</a></div>
-        <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">Download barcode</a></div>
+        <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download QR</span></a></div>
+        <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download barcode</span></a></div>
       </div>
     </section>` : ""}
     ${voidRequestPanel}
-    <section class="panel"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One IN and one OUT record per student per date.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Filter by date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">Scan QR</button>` : ""}</div></div>
+    <section class="panel"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One IN and one OUT record per student per date.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Filter by date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
     <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
       ${sectionAttendance.length
@@ -2184,7 +2192,7 @@ async function renderRoster(main) {
     </section>` : "";
   const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
-    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div>${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">Import students</button>` : ""}</div>
+    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div>${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
@@ -2282,7 +2290,7 @@ This is the number under the barcode on the school ID card. Leave it empty to re
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
     const studentNumber = button.dataset.codeUsername;
-    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Email / username: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">Download QR</a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">Download barcode</a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
+    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Email / username: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">${icons.download}<span>Download QR</span></a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">${icons.download}<span>Download barcode</span></a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
     document.getElementById("close-codes").addEventListener("click", () => document.getElementById("qr-modal-root").innerHTML = "");
     document.getElementById("code-backdrop").addEventListener("click", (event) => {
       if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
@@ -3208,7 +3216,7 @@ async function renderPrograms(main) {
     </div>
     <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS, LTS, and ROTC are never mixed) with its facilitator, the date, and each student's course, year, program, category, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
-      <button class="btn btn-primary btn-small program-sheet-all" type="button">Download attendance sheet</button></div>
+      <button class="btn btn-primary btn-small program-sheet-all" type="button">${icons.download}<span>Download attendance sheet</span></button></div>
       <div id="program-list"></div></section>`;
   let filtered = [];
   const programOrder = (student) => Math.max(0, programList.indexOf(student.program || "CWTS"));
@@ -3254,7 +3262,7 @@ async function renderPrograms(main) {
     }
     const list = filtered;
     if (!list.length) return;
-    const label = button.textContent;
+    const label = button.innerHTML;
     button.disabled = true;
     button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing…`;
     try {
@@ -3273,7 +3281,7 @@ async function renderPrograms(main) {
     } catch (error) {
       showToast(errorText(error), "bad");
     } finally {
-      button.textContent = label;
+      button.innerHTML = label;
       button.disabled = false;
     }
   };

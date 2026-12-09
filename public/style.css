@@ -696,3 +696,50 @@ details[open] > summary::before { transform: rotate(90deg); }
 .program-actions { flex-wrap: wrap; justify-content: flex-end; }
 .program-actions .btn { white-space: nowrap; }
 @media (max-width: 540px) { .program-actions { width: 100%; } .program-actions .btn { flex: 1 1 100%; } }
+
+/* ---------- Polish pass 3: forms, toolbars, tabs, empty states (styles only) ---------- */
+/* Empty message slots take no space until they have text. */
+.form-error:empty, .form-success:empty { margin: 0; }
+/* Search and filter tools sit in one row beside the panel title. */
+.panel-head > .accounts-tools, .panel-head > .audit-search { flex: none; flex-wrap: nowrap; align-items: flex-end; }
+.accounts-tools .accounts-role-filter { width: 230px; }
+.audit-search .search-field { width: 260px; }
+.audit-search .btn { min-height: 36px; }
+@media (max-width: 760px) {
+  .panel-head > .accounts-tools, .panel-head > .audit-search { flex: 1 1 100%; flex-wrap: wrap; }
+  .accounts-tools .accounts-role-filter, .audit-search .search-field { flex: 1 1 200px; width: auto; }
+}
+/* Assignments page tabs as one segmented control. */
+.submission-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.submission-tabs .btn { min-height: 32px; border-color: transparent; box-shadow: none; color: var(--muted); background: transparent; }
+.submission-tabs .btn:hover { color: var(--ink); background: var(--hover); }
+.submission-tabs .btn[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 2px var(--shadow), 0 0 0 1px var(--line); }
+/* File pickers: a real button look instead of the browser default. */
+input[type="file"] { color: var(--muted); font-size: 13px; }
+input[type="file"]::file-selector-button { margin-right: 12px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--paper); font: inherit; font-weight: 600; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+input[type="file"]::file-selector-button:hover { border-color: var(--line-strong); background: var(--hover-soft); }
+.field input[type="file"] { padding: 6px; }
+/* Time pickers use the same line icon style as the date pickers. */
+:root { --clock-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23174430' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+:root[data-theme="dark"] { --clock-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2393dbb3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+input[type="time"]::-webkit-calendar-picker-indicator { width: 16px; height: 16px; background: var(--clock-icon) center / 16px no-repeat; opacity: .85; cursor: pointer; }
+input[type="time"]::-webkit-calendar-picker-indicator:hover { opacity: 1; }
+/* Placeholders a little lighter than typed text. */
+::placeholder { color: var(--text-faint); opacity: 1; }
+/* Disabled controls read as unavailable. */
+.btn:disabled, .btn[disabled] { opacity: .55; cursor: not-allowed; box-shadow: none; }
+select:disabled, input:disabled { opacity: .7; cursor: not-allowed; }
+/* Empty states: a quiet dashed area instead of bare text. */
+.panel .empty, .chart-card .empty { margin-top: 4px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-soft); }
+/* Section cards: a gentle lift on hover; the Unassign link reads as a quiet action. */
+.section-card { box-shadow: var(--card-shadow); transition: border-color .15s ease, box-shadow .15s ease; }
+.section-card:hover { border-color: var(--line-strong); }
+.section-card .link-button { font-size: 12px; font-weight: 600; text-decoration: none; }
+.section-card .link-button:hover { text-decoration: underline; }
+/* Buttons inside table rows are slightly more compact. */
+td .btn-small { min-height: 30px; padding: 4px 10px; }
+/* Sign-in card: crisper edge over the photo. */
+.signin-wrap .auth-card { border-color: #ffffff59; box-shadow: 0 30px 80px #0b1a1259, 0 2px 6px #0b1a1226; }
+.demo-login { gap: 10px; }
+/* Keyboard focus ring for links and selects that had none. */
+a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 45%, transparent); outline-offset: 2px; border-radius: 6px; }

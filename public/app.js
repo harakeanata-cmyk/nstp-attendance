@@ -1785,12 +1785,14 @@ function schoolYearOptions(selected) {
 const schoolYearViews = ["overview", "attendance", "schedule"];
 
 function viewedSchoolYear() {
+  // Students always see the current school year; the School year drop bar is for staff only.
+  if (state.user?.role === "student") return state.schoolYear;
   return state.viewSchoolYear ?? state.schoolYear;
 }
 
 function schoolYearBarMarkup() {
   if (!state.schoolYear || !schoolYearViews.includes(state.activeView)) return "";
-  if (state.activeView === "overview" && state.user.role === "student") return "";
+  if (state.user.role === "student") return "";
   const year = viewedSchoolYear();
   const current = year === state.schoolYear;
   return `<div class="school-year-bar${current ? "" : " is-past"}" role="region" aria-label="School year">

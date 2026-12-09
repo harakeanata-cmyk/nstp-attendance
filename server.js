@@ -2434,13 +2434,15 @@ function requestedTerm(query, date = sessionDateAndClock().date) {
   };
 }
 
-// School years to offer in the pickers: from the first one with attendance (or the app's first)
-// through the year after the current one.
+// School years to offer in the pickers, newest first: the year after the current one (for planning),
+// the current one, and the past school years: at least the last five, and every older school year
+// that has attendance.
+const pastSchoolYearsShown = 5;
 async function schoolYearChoices() {
   const first = (await db.prepare("SELECT MIN(session_date) AS first FROM attendance").get())?.first;
   const current = schoolYearOf(sessionDateAndClock().date);
-  const start = Math.min(first ? schoolYearOf(first) : current, schoolYearOf(firstSemesterStartDate), current);
-  return Array.from({ length: current + 2 - start }, (_, index) => start + index);
+  const start = Math.min(first && isValidDateString(first) ? schoolYearOf(first) : current, current - pastSchoolYearsShown);
+  return Array.from({ length: current + 2 - start }, (_, index) => current + 1 - index);
 }
 
 function isSaturdayDate(value) {

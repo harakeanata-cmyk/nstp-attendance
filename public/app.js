@@ -1655,8 +1655,10 @@ function schoolYearText(year) {
 }
 
 function schoolYearOptions(selected) {
-  const years = [...new Set([...(state.schoolYears || []), Number(selected)].filter(Number.isInteger))].sort((a, b) => a - b);
-  return years.map((year) => `<option value="${year}" ${year === Number(selected) ? "selected" : ""}>${schoolYearText(year)}</option>`).join("");
+  // Newest first, so last school year sits right under the current one.
+  const years = [...new Set([...(state.schoolYears || []), Number(selected)].filter(Number.isInteger))].sort((a, b) => b - a);
+  const note = (year) => year === state.schoolYear ? " (current)" : year === state.schoolYear + 1 ? " (next)" : year === state.schoolYear - 1 ? " (last year)" : "";
+  return years.map((year) => `<option value="${year}" ${year === Number(selected) ? "selected" : ""}>${schoolYearText(year)}${note(year)}</option>`).join("");
 }
 
 function semesterLabel(semester) {

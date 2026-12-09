@@ -459,9 +459,9 @@ function renderSetup() {
           </div>
           <div class="field-row">
             <label class="field">Password<input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="200"></label>
-            <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+            <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           </div>
-          <p class="subtle">Use your institutional email to sign in. Choose a password with at least 10 characters.</p>
+          <p class="subtle">Use your email to sign in. Choose a password with at least 10 characters.</p>
           <div id="setup-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Set up admin</button>
         </form>
@@ -528,12 +528,15 @@ function renderLogin() {
   appRoot.innerHTML = `
     <section class="auth-wrap signin-wrap">
       <div class="auth-card">
-        <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
-        <div class="eyebrow" style="margin-top:24px">NSTP ATTENDANCE</div>
-        <h1>Welcome</h1>
+        <header class="signin-head">
+          <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
+          <div class="signin-brand">NSTP Attendance</div>
+          <h1>Welcome</h1>
+          <p class="signin-sub">Sign in to continue to the attendance portal.</p>
+        </header>
         ${state.storageWarning ? `<div class="storage-warning" role="status">${escapeHtml(state.storageWarning)}</div>` : ""}
         <form id="login-form">
-          <div class="field"><label for="login-username">Institutional email</label><input id="login-username" name="username" autocomplete="username" required></div>
+          <div class="field"><label for="login-username">Email</label><input id="login-username" name="username" autocomplete="username" required></div>
           <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
           <div id="login-error" class="form-error"></div>
           <button class="btn btn-primary btn-block" type="submit">Log In</button>
@@ -1732,7 +1735,7 @@ async function renderAttendance(main) {
       ? attendanceVoidRequestPanel(students.voidRequests)
       : `<section class="panel form-error">Void-request review is unavailable. Restart the server to load the latest attendance API.</section>`;
   main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
-    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Institutional email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
+    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
       <div class="code-grid">
         <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download QR</span></a></div>
         <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download barcode</span></a></div>
@@ -2173,7 +2176,7 @@ async function renderScanner(main) {
     if (studentIdNumber) submitScan(studentIdNumber, true);
     else {
       result.className = "scan-result bad";
-      result.textContent = "Enter the student's institutional email, username, or school ID number.";
+      result.textContent = "Enter the student's email, username, or school ID number.";
     }
   });
   document.getElementById("scanner-attendee-list").addEventListener("click", async (event) => {
@@ -2335,7 +2338,7 @@ async function renderRoster(main) {
         </div>
         <div class="field-row">
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
-          <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+          <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
         </div>
         <div class="field-row">
           <label class="field">Role<select name="role" id="account-role"><option value="student">Student</option><option value="facilitator">Facilitator</option><option value="admin">Admin</option></select></label>
@@ -2365,7 +2368,7 @@ async function renderRoster(main) {
           <label class="field">Suffix (optional)<input name="suffix" maxlength="20" autocomplete="honorific-suffix"></label>
         </div>
         <div class="field-row">
-          <label class="field">Institutional email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+          <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
         </div>
         <div class="field-row">
@@ -2380,7 +2383,7 @@ async function renderRoster(main) {
           <label class="field">Category (optional)<select name="category">${categoryOptions()}</select></label>
           <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports is under CWTS or ROTC.</p>
         </div>
-        <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
+        <p class="subtle">Use the student's email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
   const accountRows = users.map((user) => `<tr data-user-id="${escapeHtml(user.id)}" data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
@@ -2418,7 +2421,7 @@ async function renderRoster(main) {
     </section>` : "";
   const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
-    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use institutional email addresses; passwords are managed by this app." : "Use the student's institutional email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
+    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use email addresses; passwords are managed by this app." : "Use the student's email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
@@ -3734,7 +3737,7 @@ function userFormFields(user, sections) {
       <label class="field">Middle name (optional)<input name="middleName" maxlength="80" value="${escapeHtml(name.middle)}"></label>
       <label class="field">Suffix (optional)<input name="suffix" maxlength="20" value="${escapeHtml(name.suffix)}"></label>
     </div>
-    <div class="field"><label for="edit-user-email">Institutional email / username</label><input id="edit-user-email" name="email" required maxlength="254" value="${escapeHtml(user.username)}"></div>
+    <div class="field"><label for="edit-user-email">Email / username</label><input id="edit-user-email" name="email" required maxlength="254" value="${escapeHtml(user.username)}"></div>
     <div class="field-row">
       <label class="field">Role<select name="role" data-edit-role ${self ? "disabled" : ""}>${["student", "facilitator", "admin"].map((role) => `<option value="${role}" ${role === user.role ? "selected" : ""}>${role[0].toUpperCase()}${role.slice(1)}</option>`).join("")}</select></label>
       <label class="field" data-edit-student-only>Program<select name="program">${programOptions(user.program || "CWTS")}</select></label>
@@ -4053,7 +4056,7 @@ function studentRowsFromTable(table) {
   if (!hasSplitName && columns.fullName === undefined) {
     throw new Error("The file needs Last name and First name columns (or one Name column written as \"Last, First Middle\").");
   }
-  if (columns.email === undefined) throw new Error("The file needs an Email column with each student's institutional email.");
+  if (columns.email === undefined) throw new Error("The file needs an Email column with each student's email.");
   const value = (row, field) => columns[field] === undefined ? "" : String(row[columns[field]] ?? "").trim();
   const students = [];
   table.forEach((row, index) => {

@@ -781,7 +781,7 @@ app.post("/api/setup", async (req, res) => {
     return res.status(409).json({ error: "Initial admin setup has already been completed." });
   }
   if (!validInstitutionalEmail(email) || !validName(fullName) || !validNameParts(body) || !validPassword(password)) {
-    return res.status(400).json({ error: "Enter a valid institutional email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+    return res.status(400).json({ error: "Enter a valid email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   try {
     const result = await db.prepare(
@@ -791,7 +791,7 @@ app.post("/api/setup", async (req, res) => {
     await createSession(req, res, Number(result.lastInsertRowid));
     req.audit = { actor: { id: Number(result.lastInsertRowid), fullName: fullName.trim(), role: "admin" } };
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That institutional email is already in use." });
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That email is already in use." });
     throw error;
   }
   res.json({ ok: true });
@@ -873,7 +873,7 @@ app.post("/api/signup", asyncRoute(async (req, res) => {
   const email = normalizeInstitutionalEmail(typeof body.email === "string" ? body.email : "");
   const fullName = fullNameFromParts(body).trim();
   if (!validInstitutionalEmail(email) || !validName(fullName) || !validNameParts(body)) {
-    return res.status(400).json({ error: "Enter the institutional email and name used by your student account." });
+    return res.status(400).json({ error: "Enter the email and name used by your student account." });
   }
   const user = await db.prepare(`
     SELECT id, full_name FROM users
@@ -898,7 +898,7 @@ app.post("/api/signup", asyncRoute(async (req, res) => {
       throw error;
     }
   }
-  res.json({ ok: true, message: "If a matching student account exists, an account setup link has been sent to its institutional email." });
+  res.json({ ok: true, message: "If a matching student account exists, an account setup link has been sent to its email." });
 }));
 
 app.post("/api/setup-password", async (req, res) => {
@@ -1404,7 +1404,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
   if (!validInstitutionalEmail(email) || !validName(fullName) || !validPassword(password) || !validNameParts(body) ||
       !["student", "facilitator", "admin"].includes(role) ||
       (role === "student" && !programNames.includes(program))) {
-    return res.status(400).json({ error: "Enter a valid institutional email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
+    return res.status(400).json({ error: "Enter a valid email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   let numericSectionId = null;
   if (role === "student" || role === "facilitator") {
@@ -1416,7 +1416,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
   }
   const username = normalizeInstitutionalEmail(email);
   if (await db.prepare("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)").get(username)) {
-    return res.status(409).json({ error: "That institutional email is already in use." });
+    return res.status(409).json({ error: "That email is already in use." });
   }
   const studentNumber = role === "student" ? normalizeStudentNumber(body.studentNumber) : null;
   if (studentNumber === false) return res.status(400).json({ error: studentNumberRule });
@@ -1440,7 +1440,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
     res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role, ...(role === "student" ? { program } : {}) });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return res.status(409).json({ error: "That institutional email is already in use." });
+      return res.status(409).json({ error: "That email is already in use." });
     }
     throw error;
   }
@@ -1586,8 +1586,8 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
     const fail = (message, status = "error") => Object.assign(result, { status, message });
     if (!parts.lastName || !parts.firstName) return fail("Last name and first name are required.");
     if (!validName(fullName) || !validNameParts(parts)) return fail("The name is too short or too long.");
-    if (!email) return fail("Institutional email is missing.");
-    if (!validInstitutionalEmail(email)) return fail("The institutional email is not valid.");
+    if (!email) return fail("Email is missing.");
+    if (!validInstitutionalEmail(email)) return fail("The email is not valid.");
     if (usedEmails.has(email)) return fail("An account with this email already exists.", "skipped");
     if (fileEmails.has(email)) return fail("This email appears more than once in the file.");
     if (!program) return fail("Program must be CWTS, LTS, or ROTC.");
@@ -1908,8 +1908,8 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
         }
         item.program = item.update.program || student.program;
       } else {
-        if (!email) { fail("Not found in the app. Add the student's institutional email in the Email column to create the account."); continue; }
-        if (!validInstitutionalEmail(email)) { fail("The email is not a valid institutional email."); continue; }
+        if (!email) { fail("Not found in the app. Add the student's email in the Email column to create the account."); continue; }
+        if (!validInstitutionalEmail(email)) { fail("The email is not a valid email."); continue; }
         if (newEmails.has(email)) { fail("This email appears more than once in the file."); continue; }
         const parts = namePartsFromSheet(name);
         if (!parts.lastName || !parts.firstName || !validNameParts(parts)) { fail("Write the name as LAST, FIRST MIDDLE to create the account."); continue; }
@@ -2302,7 +2302,7 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
   const sectionValue = body.sectionId === undefined ? user.section_id : body.sectionId === "" || body.sectionId === null ? null : Number(body.sectionId);
   if (!validName(fullName)) return res.status(400).json({ error: "Enter a name of 2–100 characters." });
   if (username !== user.username && !validInstitutionalEmail(username)) {
-    return res.status(400).json({ error: "Enter a valid institutional email." });
+    return res.status(400).json({ error: "Enter a valid email." });
   }
   if (!["student", "facilitator", "admin"].includes(role)) return res.status(400).json({ error: "Choose student, facilitator, or admin." });
   if (role === "student" && !programNames.includes(program)) return res.status(400).json({ error: programRule });
@@ -2326,7 +2326,7 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
   const yearLevel = role !== "student" ? null : body.yearLevel === undefined ? user.year_level : normalizeYearLevel(body.yearLevel);
   if (yearLevel === false) return res.status(400).json({ error: yearLevelRule });
   if (await db.prepare("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) AND id <> ?").get(username, user.id)) {
-    return res.status(409).json({ error: "That institutional email is already in use." });
+    return res.status(409).json({ error: "That email is already in use." });
   }
   if (studentNumber && await db.prepare("SELECT 1 FROM users WHERE student_number = ? AND id <> ?").get(studentNumber, user.id)) {
     return res.status(409).json({ error: "That school ID number is already used by another student." });
@@ -2351,7 +2351,7 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
     });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return res.status(409).json({ error: "That institutional email or school ID number is already in use." });
+      return res.status(409).json({ error: "That email or school ID number is already in use." });
     }
     throw error;
   }
@@ -2999,7 +2999,7 @@ app.post("/api/attendance/scan", requireAttendanceScanner, async (req, res) => {
   const { qrToken, studentIdNumber, action, semester: requestedSemester } = req.body || {};
   const scanValue = typeof studentIdNumber === "string" ? studentIdNumber.trim() : qrToken;
   if (typeof scanValue !== "string" || !scanValue || !["in", "out"].includes(action)) {
-    return res.status(400).json({ error: "Enter a student's institutional email or scan a student code, then choose IN or OUT." });
+    return res.status(400).json({ error: "Enter a student's email or scan a student code, then choose IN or OUT." });
   }
   const now = sessionNow();
   const { date, clock } = sessionDateAndClock(now);

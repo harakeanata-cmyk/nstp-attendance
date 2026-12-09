@@ -28,7 +28,7 @@ function currentTheme() {
 
 function themeToggleMarkup(extraClass = "") {
   const dark = currentTheme() === "dark";
-  return `<button type="button" class="theme-toggle ${extraClass}" data-theme-toggle aria-pressed="${dark}" aria-label="Switch to ${dark ? "light" : "dark"} mode" title="Switch to ${dark ? "light" : "dark"} mode"><span class="theme-toggle-icon" aria-hidden="true">${dark ? "☀" : "☾"}</span><span class="theme-toggle-label">${dark ? "Light" : "Dark"}</span></button>`;
+  return `<button type="button" class="theme-toggle ${extraClass}" data-theme-toggle aria-pressed="${dark}" aria-label="Switch to ${dark ? "light" : "dark"} mode" title="Switch to ${dark ? "light" : "dark"} mode"><span class="theme-toggle-icon" aria-hidden="true">${dark ? icons.sun : icons.moon}</span><span class="theme-toggle-label">${dark ? "Light" : "Dark"}</span></button>`;
 }
 
 // The theme choice belongs to the signed-in workspace; sign-in screens always use the light look.
@@ -100,19 +100,41 @@ function reloadApp() {
   window.location.reload();
 }
 
+// Line icons (24×24, drawn with the current text color) for the menu, shortcuts, and theme toggle.
+function svgIcon(paths) {
+  return `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${paths}</svg>`;
+}
+
+const iconPaths = {
+  overview: `<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>`,
+  attendance: `<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/>`,
+  scanner: `<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M14 8v8M17 8v8"/>`,
+  schedule: `<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`,
+  permissions: `<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14.5 8.5l2 2"/>`,
+  roster: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
+  sections: `<path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>`,
+  submissions: `<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/>`,
+  programs: `<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>`,
+  audit: `<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.27"/><path d="M3 3v5.27h5.27"/><path d="M12 7v5l4 2"/>`,
+  sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>`,
+  moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`
+};
+
 const icons = {
-  overview: "◫",
-  attendance: "◷",
-  scanner: "▦",
-  schedule: "◷",
-  permissions: "⚿",
-  roster: "♙",
-  sections: "▤",
-  submissions: "▧",
-  assignments: "▧",
-  excuses: "▧",
-  programs: "☷",
-  audit: "⧗"
+  overview: svgIcon(iconPaths.overview),
+  attendance: svgIcon(iconPaths.attendance),
+  scanner: svgIcon(iconPaths.scanner),
+  schedule: svgIcon(iconPaths.schedule),
+  permissions: svgIcon(iconPaths.permissions),
+  roster: svgIcon(iconPaths.roster),
+  sections: svgIcon(iconPaths.sections),
+  submissions: svgIcon(iconPaths.submissions),
+  assignments: svgIcon(iconPaths.submissions),
+  excuses: svgIcon(iconPaths.submissions),
+  programs: svgIcon(iconPaths.programs),
+  audit: svgIcon(iconPaths.audit),
+  sun: svgIcon(iconPaths.sun),
+  moon: svgIcon(iconPaths.moon)
 };
 
 function escapeHtml(value) {
@@ -1174,7 +1196,7 @@ const analyticsIcons = {
 };
 
 function analyticsIcon(name) {
-  return `<svg viewBox="0 0 24 24" aria-hidden="true">${analyticsIcons[name]}</svg>`;
+  return svgIcon(analyticsIcons[name]);
 }
 
 // Summary strip: four figures, each with an icon and a line of context underneath.

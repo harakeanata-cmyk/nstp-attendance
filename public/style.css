@@ -604,6 +604,7 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .chart-ring-empty { fill: none; stroke: var(--line); }
 .chart-donut-total { fill: var(--ink); font: 800 26px "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; }
 .chart-donut-caption { fill: var(--muted); font-size: 11px; }
+.chart-donut-total, .chart-donut-caption { pointer-events: none; }
 .donut-legend { display: grid; gap: 9px; margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line-soft); list-style: none; }
 .donut-legend li { display: flex; align-items: center; gap: 8px; color: var(--text-soft); font-size: 12px; }
 .donut-legend strong { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; }

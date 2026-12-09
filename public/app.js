@@ -194,6 +194,121 @@ function escapeHtml(value) {
   })[character]);
 }
 
+// ---------- Online / offline indicator ----------
+// The browser's online/offline events give the first signal; a small /api/ping every few seconds confirms that
+// the server can really be reached (Wi-Fi without internet still counts as offline). Every API call also reports
+// whether it got through, so the indicator changes the moment a request fails or succeeds.
+const connection = { status: navigator.onLine === false ? "offline" : "checking", latency: null, checkedAt: null, since: Date.now(), timer: null, checking: null, retryAt: null };
+const connectionPollMs = { online: 20000, offline: 5000 };
+
+function connectionLabel() {
+  return connection.status === "online" ? "Online" : connection.status === "offline" ? "Offline" : "Checking…";
+}
+
+function connectionDetail() {
+  if (connection.status === "online") {
+    return `Connected to the server${connection.latency != null ? ` · ${connection.latency} ms` : ""}${connection.checkedAt ? ` · checked ${new Date(connection.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}` : ""}`;
+  }
+  if (connection.status === "offline") return navigator.onLine === false ? "This device has no internet connection." : "The server cannot be reached.";
+  return "Checking the connection…";
+}
+
+function connectionIndicatorMarkup() {
+  return `<span class="connection-status is-${connection.status}" data-connection-status role="status" aria-live="polite" title="${escapeHtml(connectionDetail())}"><span class="connection-dot" aria-hidden="true"></span><span class="connection-label">${connectionLabel()}</span></span>`;
+}
+
+function drawConnection() {
+  document.querySelectorAll("[data-connection-status]").forEach((element) => {
+    element.className = `connection-status is-${connection.status}`;
+    element.title = connectionDetail();
+    element.querySelector(".connection-label").textContent = connectionLabel();
+  });
+  document.documentElement.dataset.connection = connection.status;
+  let banner = document.getElementById("connection-banner");
+  if (connection.status === "offline") {
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "connection-banner";
+      banner.setAttribute("role", "alert");
+      document.body.appendChild(banner);
+    }
+    if (!banner.classList.contains("is-offline")) {
+      banner.className = "connection-banner is-offline";
+      banner.setAttribute("role", "alert");
+      banner.innerHTML = `<span class="connection-dot" aria-hidden="true"></span><span class="connection-banner-text"><strong>You're offline.</strong> <span data-connection-detail></span> Changes can't be saved until the connection is back.</span><span class="connection-banner-retry" aria-hidden="true"></span><button type="button" class="connection-banner-button" data-connection-retry>Retry now</button>`;
+      banner.querySelector("[data-connection-retry]").addEventListener("click", (event) => {
+        event.currentTarget.textContent = "Checking…";
+        checkConnection().finally(() => { const button = banner.querySelector("[data-connection-retry]"); if (button) button.textContent = "Retry now"; });
+      });
+    }
+    const seconds = connection.retryAt ? Math.max(0, Math.ceil((connection.retryAt - Date.now()) / 1000)) : 0;
+    banner.querySelector("[data-connection-detail]").textContent = connectionDetail();
+    banner.querySelector(".connection-banner-retry").textContent = connection.checking ? "Checking…" : seconds ? `Retrying in ${seconds}s` : "Retrying…";
+  } else if (banner && !banner.classList.contains("is-back")) {
+    banner.className = "connection-banner is-back";
+    banner.setAttribute("role", "status");
+    banner.innerHTML = `<span class="connection-dot" aria-hidden="true"></span><span class="connection-banner-text"><strong>Back online.</strong> The connection to the server is working again.</span>`;
+    setTimeout(() => {
+      if (connection.status !== "offline" && banner.isConnected) {
+        banner.classList.add("is-leaving");
+        setTimeout(() => { if (connection.status !== "offline") banner.remove(); }, 260);
+      }
+    }, 3000);
+  }
+}
+
+function setConnection(status, details = {}) {
+  const changed = status !== connection.status;
+  Object.assign(connection, details, { status });
+  if (changed) connection.since = Date.now();
+  drawConnection();
+  if (changed || !connection.timer) scheduleConnectionCheck();
+}
+
+function scheduleConnectionCheck() {
+  clearTimeout(connection.timer);
+  const wait = connection.status === "offline" ? connectionPollMs.offline : connectionPollMs.online;
+  connection.retryAt = Date.now() + wait;
+  connection.timer = setTimeout(() => checkConnection(), wait);
+}
+
+async function checkConnection() {
+  if (connection.checking) return connection.checking;
+  connection.checking = (async () => {
+    if (navigator.onLine === false) {
+      setConnection("offline", { latency: null, checkedAt: Date.now() });
+      return;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    const started = performance.now();
+    try {
+      const response = await fetch(`/api/ping?t=${Date.now()}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
+      const reply = await response.json().catch(() => null);
+      if (!response.ok || !reply?.ok) throw new Error(String(response.status));
+      setConnection("online", { latency: Math.round(performance.now() - started), checkedAt: Date.now() });
+    } catch {
+      setConnection("offline", { latency: null, checkedAt: Date.now() });
+    } finally {
+      clearTimeout(timeout);
+    }
+  })().finally(() => {
+    connection.checking = null;
+    scheduleConnectionCheck();
+  });
+  return connection.checking;
+}
+
+function startConnectionMonitor() {
+  window.addEventListener("online", () => { setConnection("checking"); checkConnection(); });
+  window.addEventListener("offline", () => setConnection("offline", { latency: null, checkedAt: Date.now() }));
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkConnection(); });
+  // Keep the "Retrying in …s" countdown moving while offline.
+  setInterval(() => { if (connection.status === "offline") drawConnection(); }, 1000);
+  drawConnection();
+  checkConnection();
+}
+
 async function request(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body instanceof FormData) {
@@ -211,7 +326,9 @@ async function request(url, options = {}) {
   let response;
   try {
     response = await fetch(url, { ...options, headers, credentials: "same-origin", signal: controller.signal });
+    if (connection.status !== "online") setConnection("online", { checkedAt: Date.now() });
   } catch (error) {
+    if (error.name !== "AbortError" || navigator.onLine === false) checkConnection();
     throw new Error(error.name === "AbortError"
       ? "The server took too long to respond. Check your connection and try again."
       : "Unable to reach the server. Check your connection and try again.");
@@ -602,7 +719,7 @@ async function renderPortal() {
     <header class="topbar">
       <div class="topbar-row">
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
-      <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
+      <div class="account">${connectionIndicatorMarkup()}${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
       <nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav>
     </header>
@@ -2544,6 +2661,40 @@ This is the number under the barcode on the school ID card. Leave it empty to re
   }));
 }
 
+// Same rules as the server: extra spaces are removed, "SECTIONA" becomes "SECTION A", and names are
+// compared without spaces, punctuation, or capital letters.
+function tidySectionName(value) {
+  return String(value ?? "").normalize("NFKC").replace(/\s+/g, " ").trim().replace(/^(section)(?=[a-z0-9]{1,4}$)/i, "$1 ");
+}
+
+function sectionKey(value) {
+  return tidySectionName(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+// A live note under a section-name box: how the name will be saved, or which section it repeats.
+function sectionNameHint(value, sections, exceptId = null) {
+  const name = tidySectionName(value);
+  if (!name) return { text: "", bad: false };
+  const clash = sections.find((section) => String(section.id) !== String(exceptId) && sectionKey(section.name) === sectionKey(name));
+  if (clash) return { text: `Same as the existing section ${clash.name}.`, bad: true };
+  if (name !== String(value)) return { text: `Will be saved as “${name}”.`, bad: false };
+  return { text: "", bad: false };
+}
+
+function bindSectionNameHint(input, hint, sections, exceptId = null) {
+  const update = () => {
+    const result = sectionNameHint(input.value, sections, exceptId);
+    hint.textContent = result.text;
+    hint.classList.toggle("is-bad", result.bad);
+  };
+  input.addEventListener("input", update);
+  input.addEventListener("blur", () => {
+    if (input.value.trim()) input.value = tidySectionName(input.value);
+    update();
+  });
+  update();
+}
+
 async function renderSections(main) {
   const [sections, users] = await Promise.all([
     request("/api/sections"),
@@ -2551,9 +2702,16 @@ async function renderSections(main) {
   ]);
   const facilitators = users.filter((user) => user.role === "facilitator");
   main.innerHTML = `${heading("Sections", "Add as many NSTP sections as you need; there is no 22-section limit.", "Class setup")}
-    <section class="panel"><div class="panel-head"><div><h2>Create a section</h2><p>Section names must be unique.</p></div></div>
-      <form id="section-form" class="toolbar"><input class="date-input" style="width:min(100%,320px)" name="name" maxlength="80" placeholder="e.g. NSTP 1 - Section A" required><button class="btn btn-primary" type="submit">Add section</button></form>
+    <section class="panel"><div class="panel-head"><div><h2>Create a section</h2><p>Section names must be unique. Extra spaces are removed, and names that differ only in spaces or capital letters (SECTION A, SECTIONA, Section   a) count as the same section.</p></div></div>
+      <form id="section-form" class="toolbar"><input class="date-input" style="width:min(100%,320px)" name="name" maxlength="80" placeholder="e.g. NSTP 1 - Section A" required aria-describedby="section-name-hint"><button class="btn btn-primary" type="submit">Add section</button></form>
+      <p id="section-name-hint" class="section-name-hint" role="status"></p>
       <div id="section-error" class="form-error"></div>
+      ${(() => {
+        const groups = new Map();
+        sections.forEach((section) => groups.set(sectionKey(section.name), [...(groups.get(sectionKey(section.name)) || []), section.name]));
+        const repeats = [...groups.values()].filter((names) => names.length > 1);
+        return repeats.length ? `<div class="section-duplicate-note" role="note"><strong>Possible duplicate sections</strong><span>${repeats.map((names) => names.map(escapeHtml).join(" and ")).join("; ")} differ only in spaces or capital letters. Move the students into one of them, then delete the other.</span></div>` : "";
+      })()}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Assign facilitators below; an existing assignment will move to the selected section.</p></div></div>
       ${sections.length ? `<div class="section-grid">${sections.map((section) => {
@@ -2575,11 +2733,13 @@ async function renderSections(main) {
     </article>`;
   }).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
     </section>`;
+  bindSectionNameHint(document.querySelector("#section-form [name=name]"), document.getElementById("section-name-hint"), sections);
   document.getElementById("section-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const name = new FormData(event.currentTarget).get("name");
+    const name = tidySectionName(new FormData(event.currentTarget).get("name"));
     try {
-      await request("/api/sections", { method: "POST", body: { name } });
+      const created = await request("/api/sections", { method: "POST", body: { name } });
+      showToast(`Section ${created.name || name} created.`);
       await renderSections(main);
     } catch (error) {
       document.getElementById("section-error").textContent = errorText(error);
@@ -2607,14 +2767,16 @@ async function renderSections(main) {
     if (!section) return;
     openFormModal({
       title: "Rename section",
-      fields: `<div class="field"><label for="rename-section-input">Section name</label><input id="rename-section-input" name="name" required maxlength="80" value="${escapeHtml(section.name)}"></div>`,
+      fields: `<div class="field"><label for="rename-section-input">Section name</label><input id="rename-section-input" name="name" required maxlength="80" value="${escapeHtml(section.name)}" aria-describedby="rename-section-hint"><p id="rename-section-hint" class="section-name-hint" role="status"></p></div>`,
       submitLabel: "Save name",
       async onSubmit(values) {
-        await request(`/api/sections/${encodeURIComponent(section.id)}`, { method: "PATCH", body: values });
-        showToast(`Renamed to ${values.name.trim()}.`);
+        const renamed = await request(`/api/sections/${encodeURIComponent(section.id)}`, { method: "PATCH", body: { name: tidySectionName(values.name) } });
+        showToast(`Renamed to ${renamed.name || tidySectionName(values.name)}.`);
         await renderSections(main);
       }
     });
+    const renameInput = document.getElementById("rename-section-input");
+    if (renameInput) bindSectionNameHint(renameInput, document.getElementById("rename-section-hint"), sections, section.id);
   }));
   document.querySelectorAll("[data-delete-section]").forEach((button) => button.addEventListener("click", () => {
     const section = sections.find((item) => String(item.id) === button.dataset.deleteSection);
@@ -4282,4 +4444,5 @@ new MutationObserver(() => {
   });
 }).observe(document.body, { childList: true, subtree: true });
 
+startConnectionMonitor();
 boot();

@@ -805,3 +805,49 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
 }
 .accounts-tools .accounts-export { min-height: 38px; }
 @media (max-width: 640px) { .accounts-tools .accounts-export { width: 100%; } }
+
+/* Online / offline indicator */
+.connection-status { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 6px 12px 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-soft); background: var(--paper); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: default; transition: color .2s ease, background-color .2s ease, border-color .2s ease; }
+.connection-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.connection-status.is-online { color: var(--green-dark, var(--green)); border-color: color-mix(in srgb, var(--green) 35%, var(--line)); background: color-mix(in srgb, var(--green) 9%, var(--paper)); }
+.connection-status.is-online .connection-dot { background: var(--green); }
+.connection-status.is-online .connection-dot::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--green); opacity: 0; animation: connection-pulse 2.4s ease-out infinite; }
+.connection-status.is-offline { color: var(--red); border-color: var(--red-line); background: var(--red-light); }
+.connection-status.is-offline .connection-dot { background: var(--red); }
+.connection-status.is-checking { color: var(--amber-ink); border-color: var(--amber-line); background: var(--amber-light); }
+.connection-status.is-checking .connection-dot { background: var(--amber); animation: connection-blink 1s ease-in-out infinite; }
+:root[data-theme="dark"] .connection-status.is-online { color: var(--green); }
+@keyframes connection-pulse { 0% { transform: scale(.6); opacity: .7; } 70%, 100% { transform: scale(1.6); opacity: 0; } }
+@keyframes connection-blink { 50% { opacity: .35; } }
+
+.connection-banner { position: fixed; z-index: 30; bottom: 18px; left: 50%; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 12px 10px 16px; border-radius: 12px; color: #fff; box-shadow: 0 12px 32px #0004; font-size: 13px; line-height: 1.4; transform: translateX(-50%); animation: connection-banner-in .25s ease-out both; }
+.connection-banner.is-offline { background: var(--red); }
+.connection-banner.is-back { background: var(--green-dark, #1f4d38); }
+:root[data-theme="dark"] .connection-banner.is-offline { background: #8f2f28; }
+:root[data-theme="dark"] .connection-banner.is-back { background: #1d5a3f; }
+.connection-banner .connection-dot { background: #fff; }
+.connection-banner.is-offline .connection-dot { animation: connection-blink 1.2s ease-in-out infinite; }
+.connection-banner-retry { flex: none; opacity: .85; font-variant-numeric: tabular-nums; font-size: 12px; }
+.connection-banner-button { flex: none; min-height: 30px; padding: 5px 12px; border: 1px solid #ffffff80; border-radius: 8px; color: #fff; background: #ffffff1f; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.connection-banner-button:hover { background: #ffffff33; }
+.connection-banner-button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.connection-banner.is-leaving { animation: connection-banner-out .25s ease-in both; }
+@keyframes connection-banner-in { from { opacity: 0; transform: translate(-50%, 12px); } }
+@keyframes connection-banner-out { to { opacity: 0; transform: translate(-50%, 12px); } }
+@media (max-width: 640px) {
+  .connection-status { padding: 6px 9px; }
+  .connection-status .connection-label { display: none; }
+  .connection-status.is-offline .connection-label { display: inline; }
+  .connection-banner { bottom: 12px; flex-wrap: wrap; width: calc(100vw - 24px); }
+  .connection-banner-text { flex: 1 1 100%; }
+  .connection-banner > .connection-dot { display: none; }
+  .connection-banner-button { margin-left: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-status .connection-dot, .connection-status .connection-dot::after, .connection-banner, .connection-banner .connection-dot { animation: none !important; }
+}
+
+/* Section name hints */
+.section-name-hint { min-height: 18px; margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+.section-name-hint.is-bad { color: var(--red); font-weight: 600; }
+.section-duplicate-note { display: grid; gap: 3px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--amber-line); border-radius: 10px; color: var(--amber-ink); background: var(--amber-light); font-size: 13px; }

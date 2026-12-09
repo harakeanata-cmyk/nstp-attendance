@@ -590,6 +590,12 @@ function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
+// Connection check for the online/offline indicator: answers without a session or database work.
+app.get("/api/ping", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, time: Date.now() });
+});
+
 app.use("/api", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   const bearer = req.path.startsWith("/mobile/")
@@ -1235,9 +1241,37 @@ app.patch("/api/unassigned-students/:id/section", requireAuth, async (req, res) 
   res.json({ ok: true });
 });
 
+// Section names are tidied before saving ("SECTION   A" → "SECTION A", "SECTIONA" → "SECTION A") and compared
+// without spaces, punctuation, or capital letters, so the same section cannot be created twice under another spelling.
+function tidySectionName(value) {
+  return String(value ?? "").normalize("NFKC").replace(/\s+/g, " ").trim()
+    .replace(/^(section)(?=[a-z0-9]{1,4}$)/i, "$1 ");
+}
+
+function sectionKey(value) {
+  return tidySectionName(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+async function sectionNameProblem(name, exceptId = null) {
+  if (name.length < 1 || name.length > 80) return { status: 400, error: "Section name must be 1–80 characters." };
+  if (!sectionKey(name)) return { status: 400, error: "Section name must include a letter or number." };
+  const clash = (await db.prepare("SELECT id, name FROM sections").all())
+    .find((section) => section.id !== exceptId && sectionKey(section.name) === sectionKey(name));
+  if (clash) {
+    return {
+      status: 409,
+      error: clash.name === name
+        ? `${clash.name} already exists.`
+        : `${name} is the same section as ${clash.name}, which already exists. Section names are compared without spaces or capital letters.`
+    };
+  }
+  return null;
+}
+
 app.post("/api/sections", requireAdmin, async (req, res) => {
-  const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-  if (name.length < 1 || name.length > 80) return res.status(400).json({ error: "Section name must be 1–80 characters." });
+  const name = tidySectionName(typeof req.body?.name === "string" ? req.body.name : "");
+  const problem = await sectionNameProblem(name);
+  if (problem) return res.status(problem.status).json({ error: problem.error });
   try {
     const result = await db.prepare("INSERT INTO sections (name) VALUES (?) RETURNING id").run(name);
     res.status(201).json({ id: Number(result.lastInsertRowid), name });
@@ -1250,8 +1284,10 @@ app.post("/api/sections", requireAdmin, async (req, res) => {
 app.patch("/api/sections/:id", requireAdmin, async (req, res) => {
   const section = await db.prepare("SELECT id, name FROM sections WHERE id = ?").get(Number(req.params.id));
   if (!section) return res.status(404).json({ error: "Section not found." });
-  const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-  if (name.length < 1 || name.length > 80) return res.status(400).json({ error: "Section name must be 1–80 characters." });
+  const name = tidySectionName(typeof req.body?.name === "string" ? req.body.name : "");
+  const problem = await sectionNameProblem(name, section.id);
+  if (problem) return res.status(problem.status).json({ error: problem.error });
+  if (name === section.name) return res.json({ ok: true, name });
   try {
     await db.prepare("UPDATE sections SET name = ? WHERE id = ?").run(name, section.id);
   } catch (error) {
@@ -1507,7 +1543,7 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
   const defaultProgram = normalizeProgramName(body.defaultProgram) || "CWTS";
 
   const sectionsByName = new Map((await db.prepare("SELECT id, name FROM sections").all())
-    .map((section) => [section.name.trim().toLowerCase(), section]));
+    .map((section) => [sectionKey(section.name), section]));
   const usedEmails = new Set((await db.prepare("SELECT LOWER(username) AS username FROM users").all()).map((user) => user.username));
   const usedNumbers = new Set((await db.prepare("SELECT student_number FROM users WHERE student_number IS NOT NULL").all())
     .map((user) => user.student_number));
@@ -1535,7 +1571,7 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
     }
     const resolvedProgram = category === null || programValue === null ? { program: programValue } : programWithCategory(programValue, category, defaultProgram);
     const program = programValue === null ? null : resolvedProgram.error ? programValue : resolvedProgram.program || defaultProgram;
-    const sectionName = importText(row.section, 80) || defaultSection;
+    const sectionName = sectionsByName.get(sectionKey(importText(row.section, 80) || defaultSection))?.name || tidySectionName(importText(row.section, 80) || defaultSection);
     const studentNumber = normalizeStudentNumber(importText(row.studentNumber, 60));
     const course = normalizeCourse(importText(row.course, 60));
     const yearLevel = normalizeYearLevel(importText(row.yearLevel, 20));
@@ -1571,9 +1607,10 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
     if (yearLevel === false) return fail(yearLevelRule);
     if (password && !validPassword(password)) return fail("A password in the file must be at least 10 characters.");
     if (!sectionName) return fail("Section is missing. Add a Section column or choose a default section.");
-    if (!sectionsByName.has(sectionName.toLowerCase())) {
+    if (!sectionKey(sectionName)) return fail("Section name must include a letter or number.");
+    if (!sectionsByName.has(sectionKey(sectionName))) {
       if (!createSections) return fail(`Section "${sectionName}" does not exist.`);
-      newSections.set(sectionName.toLowerCase(), sectionName);
+      if (!newSections.has(sectionKey(sectionName))) newSections.set(sectionKey(sectionName), tidySectionName(sectionName));
       result.newSection = true;
     }
     fileEmails.add(email);
@@ -1612,7 +1649,7 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
       await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run(name);
     }
     const sectionIds = new Map((await db.prepare("SELECT id, name FROM sections").all())
-      .map((section) => [section.name.trim().toLowerCase(), section.id]));
+      .map((section) => [sectionKey(section.name), section.id]));
     // 50 students per statement keeps large imports well within Vercel's time limit.
     for (let start = 0; start < toCreate.length; start += 50) {
       const batch = toCreate.slice(start, start + 50);
@@ -1624,7 +1661,7 @@ app.post("/api/users/import", requireAdmin, async (req, res) => {
         ON CONFLICT DO NOTHING
         RETURNING username
       `).all(...batch.flatMap((item) => [item.email, item.fullName, item.passwordHash, item.program,
-        sectionIds.get(item.section.toLowerCase()), crypto.randomBytes(24).toString("base64url"), item.studentNumber || null,
+        sectionIds.get(sectionKey(item.section)), crypto.randomBytes(24).toString("base64url"), item.studentNumber || null,
         ...namePartValues(item.parts), item.course || null, item.yearLevel || null, item.category || null, createdAt]));
       const createdEmails = new Set(inserted.map((row) => row.username));
       for (const item of batch) {
@@ -1713,7 +1750,7 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
   const today = sessionDateAndClock().date;
 
   const sections = await db.prepare("SELECT id, name FROM sections").all();
-  const sectionByName = new Map(sections.map((section) => [section.name.trim().toLowerCase(), section]));
+  const sectionByName = new Map(sections.map((section) => [sectionKey(section.name), section]));
   const users = await db.prepare(`
     SELECT id, username, full_name, role, program, section_id, course, year_level, student_number, category
     FROM users
@@ -1754,15 +1791,15 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
 
     // Section: as written, or without the "SECTION " the downloaded sheet adds in front.
     const bare = headingSection.replace(/^section\s+/i, "").trim();
-    let section = sectionByName.get(headingSection.toLowerCase()) || sectionByName.get(bare.toLowerCase()) || null;
+    let section = sectionByName.get(sectionKey(headingSection)) || sectionByName.get(sectionKey(bare)) || null;
     if (!headingSection) {
       result.problems.push("The heading does not name a section (expected \"SECTION … FACILITATOR (NAME)\").");
     } else if (section) {
       result.section = section.name;
       result.sectionStatus = "existing";
     } else if (createSections) {
-      const name = newSections.get(headingSection.toLowerCase())?.name || headingSection.replace(/^SECTION\b/i, "Section");
-      newSections.set(headingSection.toLowerCase(), { name });
+      const name = newSections.get(sectionKey(headingSection))?.name || tidySectionName(headingSection.replace(/^SECTION\b/i, "Section"));
+      newSections.set(sectionKey(headingSection), { name });
       result.section = name;
       result.sectionStatus = "new";
     } else {
@@ -1962,9 +1999,9 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
     for (const entry of newSections.values()) {
       await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run(entry.name);
     }
-    const sectionIds = new Map((await db.prepare("SELECT id, name FROM sections").all()).map((item) => [item.name.trim().toLowerCase(), item.id]));
+    const sectionIds = new Map((await db.prepare("SELECT id, name FROM sections").all()).map((item) => [sectionKey(item.name), item.id]));
     for (const sheet of sheetResults) {
-      const sectionId = sectionIds.get(String(sheet.section).trim().toLowerCase());
+      const sectionId = sectionIds.get(sectionKey(sheet.section));
       if (!sectionId) continue;
       for (const entry of sheet.facilitator.items.filter((item) => item.status === "assign")) {
         if (entry.previousSectionId) {

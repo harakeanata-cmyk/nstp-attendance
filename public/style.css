@@ -562,7 +562,14 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .analytics-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .analytics-actions .search-field { width: 150px; }
 .analytics-actions .btn { min-height: 34px; }
-.analytics-loading { display: grid; gap: 12px; }
+.analytics-loading { display: grid; gap: 16px; }
+.analytics-loading-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 16px; }
+[data-analytics-body] { transition: opacity .18s ease; }
+[data-analytics-body].is-refreshing { opacity: .55; pointer-events: none; cursor: progress; }
+.chart-empty { display: grid; place-items: center; box-sizing: border-box; padding: 0 12px; }
+[data-export-report] { justify-content: center; white-space: nowrap; }
+@media (max-width: 900px) { .analytics-loading-row { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { [data-analytics-body] { transition: none; } }
 .pill-select { min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--paper); box-shadow: 0 1px 2px var(--shadow); font-size: 12px; font-weight: 600; cursor: pointer; }
 .pill-select:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .kpi-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; overflow: hidden; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--line); }
@@ -616,6 +623,18 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .standing-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); box-shadow: 0 1px 2px var(--shadow); color: var(--ink); font-size: 11px; font-weight: 600; }
 .standing-dot { width: 7px; height: 7px; border-radius: 50%; }
 .student-list-more { margin-top: 12px; text-align: center; }
+/* Medium screens: drop the least important columns so Standing and the report button stay in view. */
+@media (max-width: 1100px) and (min-width: 641px) {
+  .student-list-table :is(th, td):is(:nth-child(1), :nth-child(5), :nth-child(6)) { display: none; }
+  .student-list-table td:nth-child(2) { white-space: normal; min-width: 150px; }
+}
+@media (max-width: 900px) and (min-width: 641px) {
+  .student-list-table :is(th, td):nth-child(4) { display: none; }
+}
+@media (max-width: 760px) and (min-width: 641px) {
+  .student-list-table th, .student-list-table td { padding-right: 7px; padding-left: 7px; }
+  .student-list-table td:nth-child(2) { min-width: 120px; }
+}
 @media (max-width: 640px) {
   .student-list-table td:nth-child(1), .student-list-table td:nth-child(3), .student-list-table td:nth-child(4), .student-list-table td:nth-child(5), .student-list-table td:nth-child(6) { display: none; }
   .table-wrap .student-list-table td:nth-child(2) { display: block; text-align: left; }

@@ -835,8 +835,9 @@ async function renderOverview(main) {
     analyticsPanel.querySelector("[data-export-report]").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       const label = button.textContent;
+      button.style.width = `${button.getBoundingClientRect().width}px`;
       button.disabled = true;
-      button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing report…`;
+      button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing…`;
       try {
         const result = await exportOverallReport(analyticsPanel.querySelector("[data-analytics-semester]").value);
         showToast(`Overall report ready: ${result.students} student${result.students === 1 ? "" : "s"}, ${result.records} attendance record${result.records === 1 ? "" : "s"}.`);
@@ -844,6 +845,7 @@ async function renderOverview(main) {
         showToast(errorText(error), "bad");
       } finally {
         button.textContent = label;
+        button.style.width = "";
         button.disabled = false;
       }
     });
@@ -932,7 +934,7 @@ function drawSectionChart(container, sections) {
   container.replaceChildren();
   const rows = sections.filter((section) => section.rate !== null);
   if (!rows.length) {
-    container.innerHTML = `<div class="empty">Rates appear after the first Saturday session.</div>`;
+    container.innerHTML = `<div class="empty chart-empty" style="height:${Math.max(1, sections.length) * 30 + 28}px">Rates appear after the first Saturday session.</div>`;
     return;
   }
   const width = Math.max(280, container.clientWidth);
@@ -1012,7 +1014,7 @@ const sessionSeries = [
 function drawSessionChart(container, sessions) {
   container.replaceChildren();
   if (!sessions.length) {
-    container.innerHTML = `<div class="empty">No Saturday sessions in this semester yet.</div>`;
+    container.innerHTML = `<div class="empty chart-empty" style="height:260px">No Saturday sessions in this semester yet.</div>`;
     return;
   }
   const width = Math.max(300, container.clientWidth);
@@ -1249,18 +1251,31 @@ async function loadAnalytics(main, semester = "") {
   const panel = main.querySelector("#analytics-panel");
   if (!panel) return;
   const body = panel.querySelector("[data-analytics-body]");
-  body.innerHTML = `<div class="analytics-loading"><div class="skeleton-block" style="height:110px"></div><div class="skeleton-block" style="height:300px"></div></div>`;
+  const refreshing = Boolean(body.querySelector(".kpi-strip"));
+  if (refreshing) {
+    body.classList.add("is-refreshing");
+  } else {
+    body.innerHTML = `<div class="analytics-loading"><div class="skeleton-block" style="height:112px"></div><div class="analytics-loading-row"><div class="skeleton-block" style="height:394px"></div><div class="skeleton-block" style="height:394px"></div></div><div class="skeleton-block" style="height:420px"></div></div>`;
+  }
+  body.setAttribute("aria-busy", "true");
   const token = (panel.loadToken || 0) + 1;
   panel.loadToken = token;
   let data;
   try {
     data = await request(`/api/analytics${semester ? `?semester=${semester}` : ""}`);
   } catch (error) {
-    if (panel.loadToken === token) body.innerHTML = `<div class="form-error">${escapeHtml(errorText(error))}</div>`;
+    if (panel.loadToken !== token) return;
+    body.classList.remove("is-refreshing");
+    body.removeAttribute("aria-busy");
+    if (refreshing) showToast(errorText(error), "bad");
+    else body.innerHTML = `<div class="form-error">${escapeHtml(errorText(error))}</div>`;
     return;
   }
   // Only the latest request is drawn, so switching semesters quickly never shows older numbers.
   if (!panel.isConnected || panel.loadToken !== token) return;
+  // Keep the reader's place: which "Show as table" boxes were open, and the student list filter.
+  const openTables = [...body.querySelectorAll("details.chart-table")].map((details) => details.open);
+  panel.studentFilter ??= "all";
   panel.querySelector("[data-analytics-semester]").value = String(data.semester);
   panel.querySelector("[data-analytics-caption]").textContent =
     `${data.semester === 1 ? "1st" : "2nd"} semester · ${data.scope} · ${displayDate(data.startDate)} to ${displayDate(data.endDate)}${data.asOf < data.startDate ? " · starts " + displayDate(data.startDate) : `, data through ${displayDate(data.asOf)}`}`;
@@ -1293,16 +1308,22 @@ async function loadAnalytics(main, semester = "") {
       </figure>
     </div>`;
 
+  body.classList.remove("is-refreshing");
+  body.removeAttribute("aria-busy");
+  body.querySelectorAll("details.chart-table").forEach((details, index) => { details.open = Boolean(openTables[index]); });
   const list = body.querySelector("[data-student-list]");
-  let filter = "all";
+  const filterSelect = body.querySelector("[data-student-filter]");
+  let filter = panel.studentFilter;
   let showAll = false;
+  filterSelect.value = filter;
   const renderList = () => {
     list.innerHTML = studentListTable(data.students, filter, showAll);
     bindStudentReportLinks(list);
     list.querySelector("[data-student-more]")?.addEventListener("click", () => { showAll = !showAll; renderList(); });
   };
-  body.querySelector("[data-student-filter]").addEventListener("change", (event) => {
+  filterSelect.addEventListener("change", (event) => {
     filter = event.currentTarget.value;
+    panel.studentFilter = filter;
     showAll = false;
     renderList();
   });

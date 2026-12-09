@@ -923,6 +923,16 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   // Black Saturday (Mar 27), Labor Day (May 1), and Independence Day (Jun 12) fall on Saturdays in 2027.
   assert.equal(secondSemesterReport.data.scheduledSaturdays, 23);
   assert.deepEqual(secondSemesterReport.data.noSessionDates.map((item) => item.date), ["2027-03-27", "2027-05-01", "2027-06-12"]);
+  assert.equal(semesterReport.data.schoolYear, 2026);
+  const nextSchoolYear = await admin.request("/api/attendance/semester?semester=1&schoolYear=2027");
+  assert.equal(nextSchoolYear.status, 200, nextSchoolYear.data.error);
+  assert.equal(nextSchoolYear.data.startDate, "2027-06-22");
+  assert.equal(nextSchoolYear.data.endDate, "2027-12-21");
+  assert.equal(nextSchoolYear.data.schoolYearLabel, "2027–2028");
+  assert.ok(nextSchoolYear.data.students.every((student) => student.sessions_counted === 0 && student.absences === 0));
+  const nextYearAnalytics = await admin.request("/api/analytics?semester=2&schoolYear=2027");
+  assert.equal(nextYearAnalytics.data.startDate, "2027-12-22");
+  assert.equal(nextYearAnalytics.data.sessions.length, 0);
   const secondSemesterStudent = secondSemesterReport.data.students.find((student) => student.user_id === studentA.id);
   assert.equal(secondSemesterStudent.sessions_counted, 0);
   assert.equal(secondSemesterStudent.attendance_rate, null);

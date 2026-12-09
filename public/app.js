@@ -407,6 +407,8 @@ async function boot() {
     const clock = await request("/api/today");
     state.today = clock.date;
     state.sessionDate = clock.date;
+    state.schoolYear = clock.schoolYear;
+    state.schoolYears = Array.isArray(clock.schoolYears) ? clock.schoolYears : [clock.schoolYear].filter(Boolean);
     await renderPortal();
   } catch (error) {
     renderStartupError(error);
@@ -935,7 +937,7 @@ async function renderOverview(main) {
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
-        <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
+        <div class="analytics-actions"><select class="pill-select" id="analytics-school-year" data-analytics-school-year aria-label="School year">${schoolYearOptions(state.schoolYear)}</select><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
         <button class="btn btn-primary btn-small" type="button" data-export-report>${icons.download}<span>Export overall report</span></button></div></div>
       <div data-analytics-body></div>
     </section>`}
@@ -949,7 +951,9 @@ async function renderOverview(main) {
   document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
   const analyticsPanel = main.querySelector("#analytics-panel");
   if (analyticsPanel) {
-    analyticsPanel.querySelector("[data-analytics-semester]").addEventListener("change", (event) => loadAnalytics(main, event.currentTarget.value));
+    const analyticsTerm = () => [analyticsPanel.querySelector("[data-analytics-semester]").value, analyticsPanel.querySelector("[data-analytics-school-year]").value];
+    analyticsPanel.querySelector("[data-analytics-semester]").addEventListener("change", () => loadAnalytics(main, ...analyticsTerm()));
+    analyticsPanel.querySelector("[data-analytics-school-year]").addEventListener("change", () => loadAnalytics(main, ...analyticsTerm()));
     analyticsPanel.querySelector("[data-export-report]").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       const label = button.innerHTML;
@@ -957,7 +961,7 @@ async function renderOverview(main) {
       button.disabled = true;
       button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>Preparing…`;
       try {
-        const result = await exportOverallReport(analyticsPanel.querySelector("[data-analytics-semester]").value);
+        const result = await exportOverallReport(...analyticsTerm());
         showToast(`Overall report ready: ${result.students} student${result.students === 1 ? "" : "s"}, ${result.records} attendance record${result.records === 1 ? "" : "s"}.`);
       } catch (error) {
         showToast(errorText(error), "bad");
@@ -1365,7 +1369,14 @@ function studentListTable(students, filter, showAll) {
     ${rows.length > 10 ? `<div class="student-list-more"><button type="button" class="btn btn-secondary btn-small" data-student-more>${showAll ? "Show fewer" : `Show all ${rows.length} students`}</button></div>` : ""}`;
 }
 
-async function loadAnalytics(main, semester = "") {
+function termQuery(semester, schoolYear) {
+  const query = new URLSearchParams();
+  if (semester) query.set("semester", semester);
+  if (schoolYear) query.set("schoolYear", schoolYear);
+  return query.toString();
+}
+
+async function loadAnalytics(main, semester = "", schoolYear = "") {
   const panel = main.querySelector("#analytics-panel");
   if (!panel) return;
   const body = panel.querySelector("[data-analytics-body]");
@@ -1380,7 +1391,8 @@ async function loadAnalytics(main, semester = "") {
   panel.loadToken = token;
   let data;
   try {
-    data = await request(`/api/analytics${semester ? `?semester=${semester}` : ""}`);
+    const query = termQuery(semester, schoolYear);
+    data = await request(`/api/analytics${query ? `?${query}` : ""}`);
   } catch (error) {
     if (panel.loadToken !== token) return;
     body.classList.remove("is-refreshing");
@@ -1395,8 +1407,9 @@ async function loadAnalytics(main, semester = "") {
   const openTables = [...body.querySelectorAll("details.chart-table")].map((details) => details.open);
   panel.studentFilter ??= "all";
   panel.querySelector("[data-analytics-semester]").value = String(data.semester);
+  if (data.schoolYear) panel.querySelector("[data-analytics-school-year]").value = String(data.schoolYear);
   panel.querySelector("[data-analytics-caption]").textContent =
-    `${data.semester === 1 ? "1st" : "2nd"} semester · ${data.scope} · ${displayDate(data.startDate)} to ${displayDate(data.endDate)}${data.asOf < data.startDate ? " · starts " + displayDate(data.startDate) : `, data through ${displayDate(data.asOf)}`}`;
+    `${data.schoolYear ? `${schoolYearText(data.schoolYear)} · ` : ""}${data.semester === 1 ? "1st" : "2nd"} semester · ${data.scope} · ${displayDate(data.startDate)} to ${displayDate(data.endDate)}${data.asOf < data.startDate ? " · starts " + displayDate(data.startDate) : `, data through ${displayDate(data.asOf)}`}`;
   const legend = sessionSeries
     .map((series) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:var(${series.color})"></span>${series.label}</span>`).join("");
   const studentTotal = data.totals.students;
@@ -1485,11 +1498,13 @@ function reportSheet(name, headers, rows, numberColumns = []) {
   };
 }
 
-async function exportOverallReport(semester) {
-  const data = await request(`/api/analytics?records=1${semester ? `&semester=${semester}` : ""}`);
+async function exportOverallReport(semester, schoolYear) {
+  const query = termQuery(semester, schoolYear);
+  const data = await request(`/api/analytics?records=1${query ? `&${query}` : ""}`);
   const { totals } = data;
   const generated = new Intl.DateTimeFormat("en-US", { timeZone: state.timeZone, dateStyle: "long", timeStyle: "short" }).format(new Date());
   const summaryRows = [
+    ["School year", data.schoolYear ? schoolYearText(data.schoolYear) : "—"],
     ["Semester", data.semester === 1 ? "1st semester" : "2nd semester"],
     ["Period", `${displayDate(data.startDate)} to ${displayDate(data.endDate)}`],
     ["Data through", displayDate(data.asOf)],
@@ -1542,7 +1557,7 @@ async function exportOverallReport(semester) {
   sheets[5].widths = [12, 40, 30, 9, 16, 22, 11, 11, 10];
   sheets[6].widths = [40, 22, 12, 11, 10, 14, 10];
   const scope = data.scope.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
-  downloadBlob(`nstp-overall-report-sem${data.semester}-${scope}-${data.asOf}.xlsx`, buildWorkbook(sheets));
+  downloadBlob(`nstp-overall-report-sy${data.schoolYear}-${data.schoolYear + 1}-sem${data.semester}-${scope}-${data.asOf}.xlsx`, buildWorkbook(sheets));
   return { students: totals.students, records: (data.records || []).length };
 }
 
@@ -1634,6 +1649,16 @@ function semesterReportTitle(semester, own) {
   return own ? `My ${name.toLowerCase()}-semester result` : `${name}-semester overall attendance`;
 }
 
+// School years are named by their first year: 2026 is S.Y. 2026–2027 (June to June).
+function schoolYearText(year) {
+  return `S.Y. ${Number(year)}–${Number(year) + 1}`;
+}
+
+function schoolYearOptions(selected) {
+  const years = [...new Set([...(state.schoolYears || []), Number(selected)].filter(Number.isInteger))].sort((a, b) => a - b);
+  return years.map((year) => `<option value="${year}" ${year === Number(selected) ? "selected" : ""}>${schoolYearText(year)}</option>`).join("");
+}
+
 function semesterLabel(semester) {
   return Number(semester) === 1 ? "1st Semester" :
     Number(semester) === 2 ? "2nd Semester" : "—";
@@ -1649,7 +1674,7 @@ function semesterReportDetails(semester) {
     : "";
   const noSessionCount = Array.isArray(semester.noSessionDates) ? semester.noSessionDates.length : 0;
   const sessionNote = noSessionCount ? ` (${noSessionCount} Saturday${noSessionCount === 1 ? "" : "s"} without a session)` : "";
-  return `${displayDate(semester.startDate)}–${displayDate(semester.endDate)} · ${Number(semester.scheduledSaturdays)} session Saturdays in term${sessionNote} · ${progress}${assignmentNote}`;
+  return `${semester.schoolYear ? `${schoolYearText(semester.schoolYear)} · ` : ""}${displayDate(semester.startDate)}–${displayDate(semester.endDate)} · ${Number(semester.scheduledSaturdays)} session Saturdays in term${sessionNote} · ${progress}${assignmentNote}`;
 }
 
 async function renderAttendance(main) {
@@ -1685,29 +1710,37 @@ async function renderAttendance(main) {
         : `<div class="empty">There are no active attendance records for this date.</div>`}
     </section>` : ""}
     <section class="panel" id="semester-report"><div class="panel-head"><div><h2 id="semester-report-title">${escapeHtml(semesterReportTitle(semester.semester, own))}</h2><p id="semester-report-details">${escapeHtml(semesterReportDetails(semester))}</p></div>
-      <div class="toolbar"><label for="semester-select">Semester</label><select class="date-input" id="semester-select" aria-label="Semester"><option value="1" ${semester.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${semester.semester === 2 ? "selected" : ""}>2nd Semester</option></select></div>
+      <div class="toolbar"><label for="school-year-select">School year</label><select class="date-input" id="school-year-select">${schoolYearOptions(semester.schoolYear || state.schoolYear)}</select><label for="semester-select">Semester</label><select class="date-input" id="semester-select" aria-label="Semester"><option value="1" ${semester.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${semester.semester === 2 ? "selected" : ""}>2nd Semester</option></select></div>
     </div>
       <div id="semester-report-error" class="form-error"></div><div id="semester-report-table">${semesterAttendanceTable(semester.students)}</div>
     </section>`;
   bindStudentReportLinks(main);
   let selectedSemester = semester.semester;
+  let selectedSchoolYear = semester.schoolYear || state.schoolYear;
   const semesterSelect = document.getElementById("semester-select");
-  semesterSelect.addEventListener("change", async () => {
+  const schoolYearSelect = document.getElementById("school-year-select");
+  const loadSemesterReport = async () => {
     semesterSelect.disabled = true;
+    schoolYearSelect.disabled = true;
     try {
-      const report = await request(`/api/attendance/semester?semester=${encodeURIComponent(semesterSelect.value)}`);
+      const report = await request(`/api/attendance/semester?${termQuery(semesterSelect.value, schoolYearSelect.value)}`);
       selectedSemester = report.semester;
+      selectedSchoolYear = report.schoolYear || selectedSchoolYear;
       document.getElementById("semester-report-title").textContent = semesterReportTitle(report.semester, own);
       document.getElementById("semester-report-details").textContent = semesterReportDetails(report);
       document.getElementById("semester-report-table").innerHTML = semesterAttendanceTable(report.students);
       document.getElementById("semester-report-error").textContent = "";
     } catch (error) {
       semesterSelect.value = String(selectedSemester);
+      schoolYearSelect.value = String(selectedSchoolYear);
       document.getElementById("semester-report-error").textContent = errorText(error);
     } finally {
       semesterSelect.disabled = false;
+      schoolYearSelect.disabled = false;
     }
-  });
+  };
+  semesterSelect.addEventListener("change", loadSemesterReport);
+  schoolYearSelect.addEventListener("change", loadSemesterReport);
   document.querySelectorAll("[data-request-void]").forEach((button) => button.addEventListener("click", async () => {
     if (!window.confirm("Submit a void request for this attendance? It will remain active until staff reviews it.")) return;
     button.disabled = true;
@@ -1888,7 +1921,7 @@ async function renderSessionSchedule(main) {
     </section>
     <section class="panel" id="no-session-panel">
       <div class="panel-head"><div><h2>Saturdays without a session</h2><p>Philippine holidays that fall on a Saturday have no session automatically. Mark other Saturdays (typhoons, Eid'l Fitr, school events) from the attendance date above. Absences are never counted for these dates.</p></div>
-        <select class="pill-select" id="no-session-semester" aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select></div>
+        <div class="analytics-actions"><select class="pill-select" id="no-session-school-year" aria-label="School year">${schoolYearOptions(state.schoolYear)}</select><select class="pill-select" id="no-session-semester" aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select></div></div>
       <div id="no-session-list"></div>
     </section>`;
   setScheduleForms();
@@ -1933,13 +1966,14 @@ async function renderSessionSchedule(main) {
     }
   };
   const semesterPick = document.getElementById("no-session-semester");
+  const schoolYearPick = document.getElementById("no-session-school-year");
   const loadNoSessionList = async () => {
     const list = document.getElementById("no-session-list");
     try {
-      const calendar = await request(`/api/session-calendar?semester=${encodeURIComponent(semesterPick.value)}`);
+      const calendar = await request(`/api/session-calendar?${termQuery(semesterPick.value, schoolYearPick.value)}`);
       const rows = calendar.saturdays.filter((day) => !day.session || day.source === "held");
       const sessions = calendar.saturdays.filter((day) => day.session).length;
-      list.innerHTML = `<p class="subtle no-session-summary">${escapeHtml(displayDate(calendar.startDate))}–${escapeHtml(displayDate(calendar.endDate))} · ${sessions} session Saturday${sessions === 1 ? "" : "s"} · ${calendar.saturdays.length - sessions} without a session</p>${rows.length
+      list.innerHTML = `<p class="subtle no-session-summary">${escapeHtml(schoolYearText(calendar.schoolYear))} · ${escapeHtml(displayDate(calendar.startDate))}–${escapeHtml(displayDate(calendar.endDate))} · ${sessions} session Saturday${sessions === 1 ? "" : "s"} · ${calendar.saturdays.length - sessions} without a session</p>${rows.length
         ? `<div class="table-wrap"><table><thead><tr><th>Saturday</th><th>Reason</th><th>Type</th><th>Action</th></tr></thead><tbody>${rows.map((day) => `<tr>
           <td><button class="student-profile-link" type="button" data-pick-saturday="${escapeHtml(day.date)}">${escapeHtml(longDate(day.date))}</button></td>
           <td>${escapeHtml(day.session ? day.holiday : day.reason)}</td>
@@ -1970,8 +2004,10 @@ async function renderSessionSchedule(main) {
     }
   };
   semesterPick.addEventListener("change", loadNoSessionList);
+  schoolYearPick.addEventListener("change", loadNoSessionList);
   request(`/api/session-calendar?date=${encodeURIComponent(selectedDate)}`).then((calendar) => {
     semesterPick.value = String(calendar.semester);
+    if (calendar.schoolYear) schoolYearPick.innerHTML = schoolYearOptions(calendar.schoolYear);
     drawSessionDay(calendar.day);
     return loadNoSessionList();
   }).catch((failure) => {
@@ -2031,7 +2067,7 @@ async function renderScanner(main) {
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
         ${programList.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}
-        <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
+        <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester of ${escapeHtml(schoolYearText(today.schoolYear ?? state.schoolYear))}.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
         <div class="field"><label for="manual-student-id">Student email, username, or school ID number</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, student@school.edu or 2023660"></div>

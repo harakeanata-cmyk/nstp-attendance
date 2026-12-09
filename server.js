@@ -1190,7 +1190,7 @@ app.delete("/api/scanner-permissions", requireAuth, async (req, res) => {
 
 app.get("/api/today", requireAuth, async (req, res) => {
   const today = sessionDateAndClock();
-  res.json({ ...today, semester: getSemesterNumberForDate(today.date) });
+  res.json({ ...today, semester: getSemesterNumberForDate(today.date), schoolYear: schoolYearOf(today.date), schoolYears: await schoolYearChoices() });
 });
 
 app.get("/api/sections", requireAuth, async (req, res) => {
@@ -2047,9 +2047,7 @@ app.get("/api/analytics", requireAuth, async (req, res) => {
     return res.status(403).json({ error: "Analytics are available to facilitators and admins." });
   }
   const today = sessionDateAndClock().date;
-  const semester = req.query.semester === "2" ? 2 : req.query.semester === "1" ? 1 : getSemesterNumberForDate(today);
-  const startDate = semester === 1 ? firstSemesterStartDate : addCalendarMonths(firstSemesterStartDate, 6);
-  const endDate = shiftDate(addCalendarMonths(startDate, 6), -1);
+  const { semester, schoolYear, startDate, endDate, schoolYearStartDate, schoolYearEndDate } = requestedTerm(req.query, today);
   const reportThrough = endDate < today ? endDate : today;
   const facilitator = req.user.role === "facilitator";
   const scope = facilitator ? "users.section_id = ?" : "1 = 1";
@@ -2067,9 +2065,10 @@ app.get("/api/analytics", requireAuth, async (req, res) => {
     SELECT attendance.user_id, attendance.session_date, attendance.status, attendance.check_in, attendance.check_out,
            attendance.voided_at
     FROM attendance JOIN users ON users.id = attendance.user_id
-    WHERE attendance.semester = ? AND attendance.session_date <= ? AND users.role = 'student' AND ${scope}
+    WHERE attendance.semester = ? AND attendance.session_date <= ? AND attendance.session_date >= ?
+      AND attendance.session_date <= ? AND users.role = 'student' AND ${scope}
     ORDER BY attendance.session_date
-  `).all(semester, today, ...scopeParameters);
+  `).all(semester, today, schoolYearStartDate, schoolYearEndDate, ...scopeParameters);
 
   const enrolledDate = (student) => new Intl.DateTimeFormat("en-CA", { timeZone })
     .format(new Date(`${String(student.created_at).replace(" ", "T")}Z`));
@@ -2185,6 +2184,8 @@ app.get("/api/analytics", requireAuth, async (req, res) => {
   const completed = sessions.filter((session) => !session.inProgress);
   const response = {
     semester,
+    schoolYear,
+    schoolYearLabel: schoolYearLabel(schoolYear),
     startDate,
     endDate,
     asOf: reportThrough,
@@ -2232,7 +2233,7 @@ app.get("/api/analytics", requireAuth, async (req, res) => {
         status: record.voided_at ? "voided" : record.status
       };
     });
-    await writeAudit(req.user, "Exported the overall report", `Semester ${semester} · ${response.scope}`);
+    await writeAudit(req.user, "Exported the overall report", `S.Y. ${schoolYearLabel(schoolYear)} · Semester ${semester} · ${response.scope}`);
   }
   res.json(response);
 });
@@ -2393,10 +2394,53 @@ function shiftDate(dateString, days) {
   return date.toISOString().slice(0, 10);
 }
 
+// School years start on the same month and day every year (firstSemesterStartDate, June 22): the
+// 1st semester runs six months from then and the 2nd semester the six months after. A school year is
+// named by the year it starts in: 2026 is S.Y. 2026–2027.
+function schoolYearStart(year) {
+  return `${year}${firstSemesterStartDate.slice(4)}`;
+}
+
+function schoolYearOf(date) {
+  const year = Number(date.slice(0, 4));
+  return date >= schoolYearStart(year) ? year : year - 1;
+}
+
+function schoolYearLabel(year) {
+  return `${year}–${year + 1}`;
+}
+
+function semesterRange(semester, year = schoolYearOf(sessionDateAndClock().date)) {
+  const startDate = semester === 1 ? schoolYearStart(year) : addCalendarMonths(schoolYearStart(year), 6);
+  return { startDate, endDate: shiftDate(addCalendarMonths(startDate, 6), -1) };
+}
+
 function getSemesterNumberForDate(date) {
-  const secondSemesterStart = addCalendarMonths(firstSemesterStartDate, 6);
-  const secondSemesterEnd = shiftDate(addCalendarMonths(secondSemesterStart, 6), -1);
-  return date >= secondSemesterStart && date <= secondSemesterEnd ? 2 : 1;
+  return date >= semesterRange(2, schoolYearOf(date)).startDate ? 2 : 1;
+}
+
+// The school year and semester a report asks for (?schoolYear=2026&semester=2). Without them it is
+// the current school year and, for the current school year, the current semester.
+function requestedTerm(query, date = sessionDateAndClock().date) {
+  const asked = Number(query.schoolYear);
+  const schoolYear = Number.isInteger(asked) && asked >= 2000 && asked <= 2100 ? asked : schoolYearOf(date);
+  const semester = query.semester === "2" ? 2 : query.semester === "1" ? 1
+    : schoolYear === schoolYearOf(date) ? getSemesterNumberForDate(date) : 1;
+  const { startDate, endDate } = semesterRange(semester, schoolYear);
+  return {
+    semester, schoolYear, startDate, endDate,
+    schoolYearStartDate: schoolYearStart(schoolYear),
+    schoolYearEndDate: shiftDate(schoolYearStart(schoolYear + 1), -1)
+  };
+}
+
+// School years to offer in the pickers: from the first one with attendance (or the app's first)
+// through the year after the current one.
+async function schoolYearChoices() {
+  const first = (await db.prepare("SELECT MIN(session_date) AS first FROM attendance").get())?.first;
+  const current = schoolYearOf(sessionDateAndClock().date);
+  const start = Math.min(first ? schoolYearOf(first) : current, schoolYearOf(firstSemesterStartDate), current);
+  return Array.from({ length: current + 2 - start }, (_, index) => start + index);
 }
 
 function isSaturdayDate(value) {
@@ -2439,18 +2483,12 @@ async function loadSessionCalendar() {
   return { info, isNoSession: (date) => Boolean(info(date)), overrides };
 }
 
-function semesterRange(semester) {
-  const startDate = semester === 1 ? firstSemesterStartDate : addCalendarMonths(firstSemesterStartDate, 6);
-  return { startDate, endDate: shiftDate(addCalendarMonths(startDate, 6), -1) };
-}
-
 // ?semester=1|2 lists that semester's Saturdays; ?date=YYYY-MM-DD also describes that one day
 // (and picks its semester when none is given).
 app.get("/api/session-calendar", requireAuth, async (req, res) => {
   const today = sessionDateAndClock().date;
   const date = typeof req.query.date === "string" && isValidDateString(req.query.date) ? req.query.date : null;
-  const semester = req.query.semester === "2" ? 2 : req.query.semester === "1" ? 1 : getSemesterNumberForDate(date || today);
-  const { startDate, endDate } = semesterRange(semester);
+  const { semester, schoolYear, startDate, endDate } = requestedTerm(req.query, date || today);
   const calendar = await loadSessionCalendar();
   const describe = (value) => {
     const noSession = calendar.info(value);
@@ -2466,6 +2504,8 @@ app.get("/api/session-calendar", requireAuth, async (req, res) => {
   };
   res.json({
     semester,
+    schoolYear,
+    schoolYearLabel: schoolYearLabel(schoolYear),
     startDate,
     endDate,
     today,
@@ -2674,14 +2714,11 @@ app.get("/api/attendance", requireAuth, async (req, res) => {
 });
 
 app.get("/api/attendance/semester", requireAuth, async (req, res) => {
-  const semester = typeof req.query.semester === "string" ? req.query.semester : "1";
-  if (!["1", "2"].includes(semester)) return res.status(400).json({ error: "Choose semester 1 or 2." });
-  const semesterNumber = Number(semester);
-  const startDate = semesterNumber === 1
-    ? firstSemesterStartDate
-    : addCalendarMonths(firstSemesterStartDate, 6);
-  const endDate = shiftDate(addCalendarMonths(startDate, 6), -1);
+  if (req.query.semester !== undefined && !["1", "2"].includes(req.query.semester)) return res.status(400).json({ error: "Choose semester 1 or 2." });
   const today = sessionDateAndClock().date;
+  const term = requestedTerm({ semester: req.query.semester || "1", schoolYear: req.query.schoolYear }, today);
+  const { startDate, endDate, schoolYear, schoolYearStartDate, schoolYearEndDate } = term;
+  const semesterNumber = term.semester;
   const reportThrough = endDate < today ? endDate : today;
   const currentSessionIsSaturday = today >= startDate && today <= endDate && isSaturdayDate(today);
   const completedThrough = currentSessionIsSaturday ? shiftDate(today, -1) : reportThrough;
@@ -2708,10 +2745,11 @@ app.get("/api/attendance/semester", requireAuth, async (req, res) => {
     SELECT attendance.user_id, attendance.session_date, attendance.status, users.section_id
     FROM attendance JOIN users ON users.id = attendance.user_id
     WHERE attendance.semester = ? AND attendance.session_date <= ?
+      AND attendance.session_date >= ? AND attendance.session_date <= ?
       AND attendance.voided_at IS NULL AND attendance.status IN ('present', 'late')
       AND users.role = 'student' AND ${visibilityFilter}
     ORDER BY attendance.session_date
-  `).all(semesterNumber, today, ...visibilityParameters)).filter((record) => isSaturdayDate(record.session_date) && !calendar.isNoSession(record.session_date));
+  `).all(semesterNumber, today, schoolYearStartDate, schoolYearEndDate, ...visibilityParameters)).filter((record) => isSaturdayDate(record.session_date) && !calendar.isNoSession(record.session_date));
   const recordsByUser = new Map();
   for (const record of records) {
     if (!recordsByUser.has(record.user_id)) recordsByUser.set(record.user_id, []);
@@ -2724,11 +2762,12 @@ app.get("/api/attendance/semester", requireAuth, async (req, res) => {
     SELECT DISTINCT users.section_id, attendance.session_date
     FROM attendance JOIN users ON users.id = attendance.user_id
     WHERE attendance.semester = ? AND attendance.session_date <= ?
+      AND attendance.session_date >= ? AND attendance.session_date <= ?
       AND attendance.voided_at IS NULL AND attendance.check_in IS NOT NULL
       AND attendance.status IN ('present', 'late') AND users.role = 'student'
       AND ${sessionVisibilityFilter}
     ORDER BY attendance.session_date
-  `).all(semesterNumber, today, ...sessionVisibilityParameters)).filter((row) =>
+  `).all(semesterNumber, today, schoolYearStartDate, schoolYearEndDate, ...sessionVisibilityParameters)).filter((row) =>
     isSaturdayDate(row.session_date) && !calendar.isNoSession(row.session_date) &&
     (row.session_date < startDate || row.session_date > endDate)
   )) {
@@ -2742,6 +2781,8 @@ app.get("/api/attendance/semester", requireAuth, async (req, res) => {
 
   res.json({
     semester: semesterNumber,
+    schoolYear,
+    schoolYearLabel: schoolYearLabel(schoolYear),
     startDate,
     endDate,
     asOfDate: reportThrough,

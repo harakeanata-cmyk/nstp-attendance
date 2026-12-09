@@ -777,3 +777,11 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
   .saturday-picker { width: 100%; }
   .saturday-picker input { flex: 1; min-width: 0; }
 }
+/* School year and semester pickers sit side by side. */
+#no-session-panel .panel-head > .analytics-actions { flex: none; flex-wrap: nowrap; }
+@media (max-width: 540px) {
+  #no-session-panel .panel-head > .analytics-actions { width: 100%; }
+  #no-session-panel .analytics-actions .pill-select { flex: 1; }
+  #semester-report .toolbar { display: grid; width: 100%; grid-auto-flow: column; grid-template-rows: auto auto; grid-template-columns: 1fr 1fr; gap: 5px 10px; }
+  #semester-report .toolbar select { width: 100%; }
+}

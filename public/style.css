@@ -664,3 +664,7 @@ body.signing-out .modal-backdrop { animation: fade-out .24s ease forwards; point
 .chart-table summary { color: var(--muted); font-size: 11px; cursor: pointer; }
 .chart-table .table-wrap { margin-top: 8px; }
 @media (max-width: 900px) { .analytics-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Student category (Sports, Catechism, Socio-cultural, Working student) shown beside the program. */
+.category-tag { display: inline-block; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-soft); background: var(--surface-soft); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.category-hint { align-self: end; margin: 0 0 10px; font-size: 11px; line-height: 1.45; }

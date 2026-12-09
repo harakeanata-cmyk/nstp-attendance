@@ -120,6 +120,50 @@ const iconPaths = {
   moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`
 };
 
+// NSTP programs and the student categories under them (the server applies the same rules).
+const programList = ["CWTS", "LTS", "ROTC"];
+const programFullNames = { CWTS: "Civic Welfare Training Service", LTS: "Literacy Training Service", ROTC: "Reserve Officers' Training Corps" };
+const studentCategoryList = [
+  { name: "Sports", program: null },
+  { name: "Catechism", program: "LTS" },
+  { name: "Socio-cultural", program: "CWTS" },
+  { name: "Working student", program: "CWTS" }
+];
+const studentCategoryNames = studentCategoryList.map((item) => item.name);
+
+function categoryFixedProgram(category) {
+  return studentCategoryList.find((item) => item.name === category)?.program || null;
+}
+
+function programOptions(selected = "CWTS") {
+  return programList.map((program) => `<option value="${program}" ${program === selected ? "selected" : ""}>${program}</option>`).join("");
+}
+
+function categoryOptions(selected = "") {
+  return `<option value="">None</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}" ${item.name === selected ? "selected" : ""}>${escapeHtml(item.name)}${item.program ? ` (${item.program})` : ""}</option>`).join("")}`;
+}
+
+// Keeps a program drop-down and a category drop-down in step: choosing Catechism switches the
+// program to LTS, and choosing a program the category does not belong to clears the category.
+function linkCategoryToProgram(form) {
+  const program = form.querySelector("select[name='program']");
+  const category = form.querySelector("select[name='category']");
+  if (!program || !category) return;
+  category.addEventListener("change", () => {
+    const fixed = categoryFixedProgram(category.value);
+    if (fixed && program.value !== fixed) program.value = fixed;
+  });
+  program.addEventListener("change", () => {
+    const fixed = categoryFixedProgram(category.value);
+    if (fixed && program.value !== fixed) category.value = "";
+  });
+}
+
+function programLabel(student) {
+  const program = student.program || "CWTS";
+  return student.category ? `${program} · ${student.category}` : program;
+}
+
 const icons = {
   overview: svgIcon(iconPaths.overview),
   attendance: svgIcon(iconPaths.attendance),
@@ -707,7 +751,7 @@ function studentReportContent(report) {
           <div class="eyebrow">Student profile</div>
           <h3>${escapeHtml(student.full_name)}</h3>
           <p>${escapeHtml(student.username)}</p>
-          <div class="student-profile-badges"><span class="badge">${escapeHtml(student.program)}</span><span class="badge">${escapeHtml(student.section_name || "No section")}</span></div>
+          <div class="student-profile-badges"><span class="badge">${escapeHtml(student.program)}</span>${student.category ? `<span class="badge">${escapeHtml(student.category)}</span>` : ""}<span class="badge">${escapeHtml(student.section_name || "No section")}</span></div>
         </div>
         <div class="student-enrollment"><span>Enrolled</span><strong>${escapeHtml(displayDate(student.created_at.slice(0, 10)))}</strong></div>
       </header>
@@ -718,6 +762,7 @@ function studentReportContent(report) {
             <dl class="student-detail-list">
               <div><dt>Email / username</dt><dd>${escapeHtml(student.username)}</dd></div>
               <div><dt>Program</dt><dd>${escapeHtml(student.program)}</dd></div>
+              <div><dt>Category</dt><dd>${escapeHtml(student.category || "None")}</dd></div>
               <div><dt>Section</dt><dd>${escapeHtml(student.section_name || "No section")}</dd></div>
               <div><dt>Semester</dt><dd>${standing ? semesterLabel(standing.semester) : "—"}</dd></div>
               <div><dt>Late marks</dt><dd>${Number(standing?.lates || 0)}</dd></div>
@@ -970,7 +1015,7 @@ function drawSectionChart(container, sections) {
     group.appendChild(value);
     const show = (event) => tooltip.show(group, section.name, [
       { color, value: percentText(section.rate), label: "attendance rate" },
-      { value: section.students, label: `students (${section.cwts} CWTS, ${section.lts} LTS)` },
+      { value: section.students, label: `students (${section.cwts} CWTS, ${section.lts} LTS, ${section.rotc || 0} ROTC)` },
       { value: `${section.present} / ${section.late} / ${section.absent}`, label: "present / late / absent" }
     ], event);
     group.addEventListener("pointermove", show);
@@ -1216,7 +1261,7 @@ function analyticsTiles(data) {
       ? `No change from ${shortDate(previous.date)} to ${shortDate(last.date)}`
       : `<span class="kpi-trend trend-${change > 0 ? "up" : "down"}">${analyticsIcon(change > 0 ? "up" : "down")}<span class="sr-only">${change > 0 ? "Up" : "Down"}</span></span><strong>${change > 0 ? "+" : ""}${change} pts</strong> from ${shortDate(previous.date)} to ${shortDate(last.date)}`;
   const tiles = [
-    { label: "Total students", value: totals.students.toLocaleString("en-US"), icon: "users", tone: "blue", foot: `<strong>${totals.cwts}</strong> CWTS · <strong>${totals.lts}</strong> LTS` },
+    { label: "Total students", value: totals.students.toLocaleString("en-US"), icon: "users", tone: "blue", foot: `<strong>${totals.cwts}</strong> CWTS · <strong>${totals.lts}</strong> LTS · <strong>${totals.rotc || 0}</strong> ROTC` },
     { label: "Attendance rate", value: percentText(totals.rate), icon: "check", tone: "green", foot: rateFoot },
     { label: "Need follow-up", value: (totals.atRisk + totals.dropped).toLocaleString("en-US"), icon: "alert", tone: "amber", foot: `<strong>${totals.atRisk}</strong> at risk · <strong>${totals.dropped}</strong> dropped` },
     { label: "Submission rate", value: percentText(totals.submissionRate), icon: "file", tone: "plum", foot: `${plural(totals.assignments, "assignment")} posted` }
@@ -1240,7 +1285,7 @@ function studentListTable(students, filter, showAll) {
   return `<div class="table-wrap"><table class="student-list-table"><thead><tr><th>No</th><th>Student</th><th>Section</th><th>Program</th><th>Present</th><th>Late</th><th>Absences</th><th>Rate</th><th>Standing</th><th><span class="sr-only">Report</span></th></tr></thead><tbody>${shown.map((student, index) => `<tr>
       <td>${index + 1}</td>
       <td><strong>${escapeHtml(sheetStudentName(student))}</strong><small>${escapeHtml(student.username || "")}</small></td>
-      <td>${escapeHtml(student.section_name || "—")}</td><td>${escapeHtml(student.program)}</td>
+      <td>${escapeHtml(student.section_name || "—")}</td><td>${escapeHtml(programLabel(student))}</td>
       <td>${student.present}</td><td>${student.late}</td><td>${student.absences}</td><td>${percentText(student.rate)}</td>
       <td><span class="standing-pill"><span class="standing-dot" style="background:var(${part(student.standing).color})" aria-hidden="true"></span>${part(student.standing).label}</span></td>
       <td><button type="button" class="btn btn-secondary btn-small" data-student-report="${Number(student.id)}" aria-label="View report for ${escapeHtml(sheetStudentName(student))}">View</button></td></tr>`).join("")}</tbody></table></div>
@@ -1304,7 +1349,7 @@ async function loadAnalytics(main, semester = "") {
       </section>
       <figure class="chart-card chart-card-wide"><div class="chart-card-head"><figcaption><strong>Attendance rate by section</strong><span>Present or late, out of Saturdays counted</span></figcaption></div>
         <div class="chart-area" data-chart-sections></div>
-        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th><th>CWTS</th><th>LTS</th><th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td><td>${section.cwts}</td><td>${section.lts}</td><td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
+        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th><th>CWTS</th><th>LTS</th><th>ROTC</th><th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td><td>${section.cwts}</td><td>${section.lts}</td><td>${section.rotc || 0}</td><td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
       </figure>
     </div>`;
 
@@ -1380,6 +1425,8 @@ async function exportOverallReport(semester) {
     ["Students", totals.students],
     ["CWTS students", totals.cwts],
     ["LTS students", totals.lts],
+    ["ROTC students", totals.rotc || 0],
+    ...studentCategoryNames.map((name) => [`${name} students`, totals.categories?.[name] || 0]),
     ["Saturdays held", totals.sessions],
     ["Attendance rate (%)", totals.rate ?? ""],
     ["Good standing (no absences)", totals.good],
@@ -1405,21 +1452,21 @@ async function exportOverallReport(semester) {
     reportSheet("Saturdays", ["Date", "Enrolled", "Present", "Late", "Absent", "Attendance rate (%)", "Note"],
       data.sessions.map((session) => [session.date, session.enrolled, session.present, session.late, session.inProgress ? "" : session.absent,
         session.inProgress || !session.enrolled ? "" : Math.round(((session.present + session.late) / session.enrolled) * 1000) / 10, session.inProgress ? "In progress" : ""])),
-    reportSheet("Sections", ["Section", "Students", "CWTS", "LTS", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
-      data.sections.map((section) => [section.name, section.students, section.cwts, section.lts, section.present, section.late, section.absent, section.rate ?? "", section.atRisk, section.dropped])),
+    reportSheet("Sections", ["Section", "Students", "CWTS", "LTS", "ROTC", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
+      data.sections.map((section) => [section.name, section.students, section.cwts, section.lts, section.rotc || 0, section.present, section.late, section.absent, section.rate ?? "", section.atRisk, section.dropped])),
     reportSheet("Programs", ["Program", "Students", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
       data.programs.map((program) => [program.name, program.students, program.present, program.late, program.absent, program.rate ?? "", program.atRisk, program.dropped])),
-    reportSheet("Students", ["#", "Name", "Email", "School ID", "Program", "Course", "Year", "Section", "Saturdays counted", "Present", "Late", "Absent", "Absences (incl. lates)", "Attendance rate (%)", "Standing"],
+    reportSheet("Students", ["#", "Name", "Email", "School ID", "Program", "Category", "Course", "Year", "Section", "Saturdays counted", "Present", "Late", "Absent", "Absences (incl. lates)", "Attendance rate (%)", "Standing"],
       [...data.students].sort((a, b) => (a.section_name || "~").localeCompare(b.section_name || "~") || a.program.localeCompare(b.program) || sheetStudentName(a).localeCompare(sheetStudentName(b)))
-        .map((student, index) => [index + 1, sheetStudentName(student), student.username, student.student_number || "", student.program, student.course || "", student.year_level ?? "", student.section_name || "",
+        .map((student, index) => [index + 1, sheetStudentName(student), student.username, student.student_number || "", student.program, student.category || "", student.course || "", student.year_level ?? "", student.section_name || "",
           student.sessions, student.present, student.late, student.absent, student.absences, student.rate ?? "", student.standing === "good" ? "Good" : student.standing === "dropped" ? "Dropped" : "At risk"])),
-    reportSheet("Attendance records", ["Date", "Name", "Email", "Program", "Section", "Time in", "Time out", "Status"],
-      (data.records || []).map((record) => [record.date, sheetStudentName(record), record.username, record.program, record.section_name || "", time(record.check_in), time(record.check_out), record.status])),
+    reportSheet("Attendance records", ["Date", "Name", "Email", "Program", "Category", "Section", "Time in", "Time out", "Status"],
+      (data.records || []).map((record) => [record.date, sheetStudentName(record), record.username, record.program, record.category || "", record.section_name || "", time(record.check_in), time(record.check_out), record.status])),
     reportSheet("Assignments", ["Title", "Section", "Due date", "Submitted", "Expected", "Submission rate (%)", "Archived"],
       data.assignments.map((assignment) => [assignment.title, assignment.section_name, assignment.due_date || "", assignment.submitted, assignment.expected, assignment.rate ?? "", assignment.archived ? "Yes" : "No"]))
   ];
-  sheets[4].widths = [5, 40, 30, 14, 9, 12, 6, 22, 10, 9, 7, 8, 12, 12, 10];
-  sheets[5].widths = [12, 40, 30, 9, 22, 11, 11, 10];
+  sheets[4].widths = [5, 40, 30, 14, 9, 16, 12, 6, 22, 10, 9, 7, 8, 12, 12, 10];
+  sheets[5].widths = [12, 40, 30, 9, 16, 22, 11, 11, 10];
   sheets[6].widths = [40, 22, 12, 11, 10, 14, 10];
   const scope = data.scope.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
   downloadBlob(`nstp-overall-report-sem${data.semester}-${scope}-${data.asOf}.xlsx`, buildWorkbook(sheets));
@@ -1706,7 +1753,7 @@ async function renderSessionSchedule(main) {
   let selectedDate = state.sessionDate;
   let schedules;
   try {
-    schedules = Object.fromEntries(await Promise.all(["CWTS", "LTS"].map(async (program) => [
+    schedules = Object.fromEntries(await Promise.all(programList.map(async (program) => [
       program,
       await request(`/api/session-schedule?date=${encodeURIComponent(selectedDate)}&program=${program}`)
     ])));
@@ -1730,7 +1777,7 @@ async function renderSessionSchedule(main) {
     </form>`;
   const setScheduleForms = () => {
     document.getElementById("schedule-forms").innerHTML =
-      ["CWTS", "LTS"].map((program) => renderScheduleForm(program, schedules[program])).join("");
+      programList.map((program) => renderScheduleForm(program, schedules[program])).join("");
     document.querySelectorAll(".session-schedule-form").forEach((form) => {
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -1766,7 +1813,7 @@ async function renderSessionSchedule(main) {
     const chosen = dateInput.value;
     if (!chosen) return;
     try {
-      const updatedSchedules = await Promise.all(["CWTS", "LTS"].map(async (program) => [
+      const updatedSchedules = await Promise.all(programList.map(async (program) => [
         program,
         await request(`/api/session-schedule?date=${encodeURIComponent(chosen)}&program=${program}`)
       ]));
@@ -1788,7 +1835,7 @@ async function renderScanner(main) {
   let scanDate = today.date;
   state.today = today.date;
   const [scheduleEntries, attendance] = await Promise.all([
-    Promise.all(["CWTS", "LTS"].map(async (program) => [
+    Promise.all(programList.map(async (program) => [
       program,
       await request(`/api/session-schedule?date=${encodeURIComponent(scanDate)}&program=${program}`)
     ])),
@@ -1813,8 +1860,7 @@ async function renderScanner(main) {
         <div id="scan-result" class="scan-result">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
-        <p class="subtle"><strong>CWTS</strong>: check-in ${escapeHtml(displayTime(schedules.CWTS.checkInStart))}–${escapeHtml(displayTime(schedules.CWTS.onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules.CWTS.checkOutStart))}–${escapeHtml(displayTime(schedules.CWTS.checkOutEnd))}.</p>
-        <p class="subtle"><strong>LTS</strong>: check-in ${escapeHtml(displayTime(schedules.LTS.checkInStart))}–${escapeHtml(displayTime(schedules.LTS.onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules.LTS.checkOutStart))}–${escapeHtml(displayTime(schedules.LTS.checkOutEnd))}.</p>
+        ${programList.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
@@ -2059,7 +2105,11 @@ async function renderRoster(main) {
         </div>
         <div class="field-row">
           <label class="field">Role<select name="role" id="account-role"><option value="student">Student</option><option value="facilitator">Facilitator</option><option value="admin">Admin</option></select></label>
-          <label class="field" id="account-program-field">Program<select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
+          <label class="field" id="account-program-field">Program<select name="program" id="account-program">${programOptions()}</select></label>
+        </div>
+        <div class="field-row" id="account-category-row">
+          <label class="field">Category (optional)<select name="category">${categoryOptions()}</select></label>
+          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
         </div>
         <div class="field-row">
         <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
@@ -2085,22 +2135,26 @@ async function renderRoster(main) {
           <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
         </div>
         <div class="field-row">
-          <div class="field"><label for="account-program">Program</label><select name="program" id="account-program"><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></div>
+          <div class="field"><label for="account-program">Program</label><select name="program" id="account-program">${programOptions()}</select></div>
           <label class="field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
         </div>
         <div class="field-row">
           <label class="field">Course (optional)<input name="course" maxlength="30" autocomplete="off" placeholder="e.g. BSN, BSCE"></label>
           <label class="field">Year level (optional)<select name="yearLevel"><option value="">Not set</option>${[1, 2, 3, 4, 5, 6].map((year) => `<option value="${year}">Year ${year}</option>`).join("")}</select></label>
         </div>
+        <div class="field-row">
+          <label class="field">Category (optional)<select name="category">${categoryOptions()}</select></label>
+          <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
+        </div>
         <p class="subtle">Use the student's institutional email to sign in. The password is managed by this app. New students will be assigned to ${escapeHtml(state.user.sectionName)}.</p>
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
-  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""}`.toLowerCase())}">
+  const accountRows = users.map((user) => `<tr data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
     <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
     ${admin ? `<td><div class="row-actions"><button class="btn btn-secondary btn-small" type="button" data-edit-user="${user.id}">Edit</button><button class="btn btn-secondary btn-small" type="button" data-reset-password="${user.id}">Password</button>${user.id === state.user.id ? "" : `<button class="btn btn-danger btn-small" type="button" data-delete-user="${user.id}">Delete</button>`}</div></td>` : ""}
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
-    <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>` : "—"}</td>
+    <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>${user.category ? ` <span class="category-tag">${escapeHtml(user.category)}</span>` : ""}` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<span class="school-id">${escapeHtml(user.student_number || "Not set")}</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}" data-current-number="${escapeHtml(user.student_number || "")}">${user.student_number ? "Edit" : "Add"}</button>` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
@@ -2152,6 +2206,7 @@ async function renderRoster(main) {
       programField.classList.toggle("hidden", role.value !== "student");
       document.getElementById("account-student-number-field").classList.toggle("hidden", role.value !== "student");
       document.getElementById("account-course-row").classList.toggle("hidden", role.value !== "student");
+      document.getElementById("account-category-row").classList.toggle("hidden", role.value !== "student");
       createUserButton.textContent = role.value === "student" ? "Create student" : "Create account";
     };
     role.addEventListener("change", () => {
@@ -2195,6 +2250,8 @@ async function renderRoster(main) {
       button.disabled = false;
     }
   }));
+  const userForm = document.getElementById("user-form");
+  if (userForm) linkCategoryToProgram(userForm);
   document.getElementById("user-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
@@ -2345,7 +2402,7 @@ function showSectionDetails(section, facilitators, students, trigger) {
     ? `<ul class="section-details-facilitators">${facilitators.map((facilitator) => `<li><strong>${escapeHtml(facilitator.full_name)}</strong><span>${escapeHtml(facilitator.username)}</span></li>`).join("")}</ul>`
     : `<p class="section-details-empty">No facilitator is assigned to this section.</p>`;
   const studentList = students.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Program</th></tr></thead><tbody>${students.map((student) => `<tr><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.program || "CWTS")}</td></tr>`).join("")}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Program</th></tr></thead><tbody>${students.map((student) => `<tr><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(programLabel(student))}</td></tr>`).join("")}</tbody></table></div>`
     : `<p class="section-details-empty">No students are enrolled in this section.</p>`;
   const root = document.createElement("div");
   root.className = "modal-backdrop section-details-backdrop";
@@ -2909,7 +2966,7 @@ async function renderArchives(main) {
   });
 }
 
-// ---------- CWTS and LTS lists ----------
+// ---------- Program lists and attendance sheets ----------
 
 // ---------- Student names on lists and sheets ----------
 
@@ -3088,8 +3145,8 @@ function attendanceSheet({ sectionName, program, facilitators, date, students, t
   const title = `${section} FACILITATOR (${facilitators.length ? facilitators.join(" / ") : "NOT ASSIGNED"})`.toUpperCase();
   const blank = (style) => ({ value: "", style });
   const rows = [
-    { height: 18, cells: [blank(2), { value: title, style: 1 }, blank(1), blank(1), blank(1), blank(1), { value: "TIME IN", style: 2 }, { value: "TIME OUT", style: 2 }] },
-    { height: 20, cells: [blank(5), { value: `${sheetDateLabel(date)} (Please indicate your time of arrival on the attendance sheet.)`, style: 3 }, blank(3), blank(3), blank(3), blank(3), blank(3), blank(3)] },
+    { height: 18, cells: [blank(2), { value: title, style: 1 }, blank(1), blank(1), blank(1), blank(1), blank(1), { value: "TIME IN", style: 2 }, { value: "TIME OUT", style: 2 }] },
+    { height: 20, cells: [blank(5), { value: `${sheetDateLabel(date)} (Please indicate your time of arrival on the attendance sheet.)`, style: 3 }, blank(3), blank(3), blank(3), blank(3), blank(3), blank(3), blank(3)] },
     ...students.map((student, index) => {
       const time = times.get(student.id) || {};
       return {
@@ -3100,6 +3157,7 @@ function attendanceSheet({ sectionName, program, facilitators, date, students, t
           { value: student.course || "", style: 5 },
           { value: student.year_level ? Number(student.year_level) : "", style: 4 },
           { value: student.program || "CWTS", style: 5 },
+          { value: student.category || "", style: 5 },
           { value: student.username || "", style: 5 },
           { value: time.in || "", style: 5 },
           { value: time.out || "", style: 5 }
@@ -3108,7 +3166,7 @@ function attendanceSheet({ sectionName, program, facilitators, date, students, t
     })
   ];
   const tab = program ? `${section.slice(0, 31 - program.length - 3).trim()} - ${program}` : section;
-  return { name: tab, widths: [5, 42, 14, 5, 10, 32, 14, 14], merges: ["B1:F1", "B2:H2"], rows };
+  return { name: tab, widths: [5, 40, 13, 5, 9, 16, 30, 13, 13], merges: ["B1:G1", "B2:I2"], rows };
 }
 
 function downloadBlob(fileName, blob) {
@@ -3121,7 +3179,7 @@ function downloadBlob(fileName, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-// ---------- Program list (CWTS and LTS) ----------
+// ---------- Program list (CWTS, LTS, and ROTC) ----------
 
 async function renderPrograms(main) {
   const users = await request("/api/users");
@@ -3138,22 +3196,22 @@ async function renderPrograms(main) {
   }
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const today = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
-  const programNames = { CWTS: "Civic Welfare Training Service", LTS: "Literacy Training Service" };
   main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`, "Programs")}
     <section class="panel"><div class="program-filters">
       <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
         ? `<option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`
         : `<option value="">${escapeHtml(state.user.sectionName || "Your section")}</option>`}</select></label>
-      <label class="search-field" for="program-filter">Program<select id="program-filter"><option value="">CWTS and LTS</option><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
+      <label class="search-field" for="program-filter">Program<select id="program-filter"><option value="">All programs</option>${programList.map((program) => `<option value="${program}">${program}</option>`).join("")}</select></label>
+      <label class="search-field" for="program-category">Category<select id="program-category"><option value="">All categories</option>${studentCategoryList.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)}${item.program ? ` (${item.program})` : ""}</option>`).join("")}<option value="none">No category</option></select></label>
       <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
     </div>
-    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS and LTS are never mixed) with its facilitator, the date, and each student's course, year, program, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
+    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS, LTS, and ROTC are never mixed) with its facilitator, the date, and each student's course, year, program, category, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
       <button class="btn btn-primary btn-small program-sheet-all" type="button">Download attendance sheet</button></div>
       <div id="program-list"></div></section>`;
   let filtered = [];
-  const programOrder = (student) => (student.program || "CWTS") === "CWTS" ? 0 : 1;
+  const programOrder = (student) => Math.max(0, programList.indexOf(student.program || "CWTS"));
   const groupKey = (student) => `${student.section_name || "No section"}|${student.program || "CWTS"}`;
   const groupStudents = (list) => {
     const groups = new Map();
@@ -3167,25 +3225,28 @@ async function renderPrograms(main) {
   };
   const choice = () => ({
     section: admin ? document.getElementById("program-section").value : "",
-    program: document.getElementById("program-filter").value
+    program: document.getElementById("program-filter").value,
+    category: document.getElementById("program-category").value
   });
   const draw = () => {
-    const { section, program } = choice();
+    const { section, program, category } = choice();
     const query = document.getElementById("program-search").value.trim().toLowerCase();
     filtered = students.filter((student) => (!section || student.section_name === section) &&
       (!program || (student.program || "CWTS") === program) &&
-      (!query || `${student.full_name} ${sheetStudentName(student)} ${student.username} ${student.student_number || ""} ${student.course || ""}`.toLowerCase().includes(query)));
+      (!category || (category === "none" ? !student.category : student.category === category)) &&
+      (!query || `${student.full_name} ${sheetStudentName(student)} ${student.username} ${student.student_number || ""} ${student.course || ""} ${student.category || ""}`.toLowerCase().includes(query)));
     const where = section || (admin ? "All sections" : state.user.sectionName || "Your section");
-    document.getElementById("program-list-title").textContent = `${program || "CWTS and LTS"} · ${where}`;
-    document.getElementById("program-list-count").textContent = `${program ? `${programNames[program]} · ` : ""}${filtered.length} student${filtered.length === 1 ? "" : "s"}`;
+    const categoryLabel = category === "none" ? "No category" : category;
+    document.getElementById("program-list-title").textContent = [program || "All programs", categoryLabel, where].filter(Boolean).join(" · ");
+    document.getElementById("program-list-count").textContent = `${program ? `${programFullNames[program]} · ` : ""}${filtered.length} student${filtered.length === 1 ? "" : "s"}`;
     document.getElementById("program-list").innerHTML = filtered.length
-      ? `<div class="table-wrap"><table class="program-table"><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${groupStudents(filtered).map((group) => `<tr class="program-group-row"><td colspan="8"><strong>${escapeHtml(group.sectionName)}</strong> · <span class="badge">${escapeHtml(group.program)}</span> · ${group.students.length} student${group.students.length === 1 ? "" : "s"}</td></tr>${group.students.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}`).join("")}</tbody></table></div>`
-      : `<div class="empty">No ${program || ""} students${query || section || program ? " match these choices" : " yet"}.</div>`;
+      ? `<div class="table-wrap"><table class="program-table"><thead><tr><th>#</th><th>Name</th><th>Program</th><th>Category</th><th>Course</th><th>Year</th><th>Email / username</th><th>School ID</th><th>Section</th></tr></thead><tbody>${groupStudents(filtered).map((group) => `<tr class="program-group-row"><td colspan="9"><strong>${escapeHtml(group.sectionName)}</strong> · <span class="badge">${escapeHtml(group.program)}</span> · ${group.students.length} student${group.students.length === 1 ? "" : "s"}</td></tr>${group.students.map((student, index) => `<tr><td>${index + 1}</td><td class="person">${escapeHtml(sheetStudentName(student))}</td><td><span class="badge">${escapeHtml(student.program || "CWTS")}</span></td><td>${student.category ? `<span class="category-tag">${escapeHtml(student.category)}</span>` : "—"}</td><td>${escapeHtml(student.course || "—")}</td><td>${escapeHtml(student.year_level || "—")}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(student.student_number || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td></tr>`).join("")}`).join("")}</tbody></table></div>`
+      : `<div class="empty">No ${program || ""} students${query || section || program || category ? " match these choices" : " yet"}.</div>`;
     main.querySelector(".program-sheet-all").disabled = !filtered.length;
   };
   const downloadSheet = async (button) => {
     if (!button || button.disabled) return;
-    const { section, program } = choice();
+    const { section, program, category } = choice();
     const date = document.getElementById("program-date").value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       showToast("Choose a sheet date first.", "bad");
@@ -3205,7 +3266,8 @@ async function renderPrograms(main) {
         ...group, facilitators: facilitatorsBySection.get(group.sectionName) || [], date, times
       }));
       const sectionPart = section || (admin ? "" : state.user.sectionName || "");
-      const parts = ["attendance-sheet", program ? program.toLowerCase() : "cwts-lts", sectionPart && sectionPart.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase(), date].filter(Boolean);
+      const slug = (text) => text && text.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+      const parts = ["attendance-sheet", program ? program.toLowerCase() : "all-programs", slug(category === "none" ? "no-category" : category), slug(sectionPart), date].filter(Boolean);
       downloadBlob(`${parts.join("-")}.xlsx`, buildWorkbook(sheets));
       showToast(`Attendance sheet ready: ${list.length} student${list.length === 1 ? "" : "s"} on ${sheets.length} sheet${sheets.length === 1 ? "" : "s"} (one per section and program).`);
     } catch (error) {
@@ -3218,6 +3280,7 @@ async function renderPrograms(main) {
   main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
   document.getElementById("program-search").addEventListener("input", draw);
   document.getElementById("program-filter").addEventListener("change", draw);
+  document.getElementById("program-category").addEventListener("change", draw);
   if (admin) document.getElementById("program-section").addEventListener("change", draw);
   draw();
 }
@@ -3285,7 +3348,11 @@ function userFormFields(user, sections) {
     <div class="field"><label for="edit-user-email">Institutional email / username</label><input id="edit-user-email" name="email" required maxlength="254" value="${escapeHtml(user.username)}"></div>
     <div class="field-row">
       <label class="field">Role<select name="role" data-edit-role ${self ? "disabled" : ""}>${["student", "facilitator", "admin"].map((role) => `<option value="${role}" ${role === user.role ? "selected" : ""}>${role[0].toUpperCase()}${role.slice(1)}</option>`).join("")}</select></label>
-      <label class="field" data-edit-student-only>Program<select name="program">${["CWTS", "LTS"].map((program) => `<option value="${program}" ${program === (user.program || "CWTS") ? "selected" : ""}>${program}</option>`).join("")}</select></label>
+      <label class="field" data-edit-student-only>Program<select name="program">${programOptions(user.program || "CWTS")}</select></label>
+    </div>
+    <div class="field-row" data-edit-student-only>
+      <label class="field">Category (optional)<select name="category">${categoryOptions(user.category || "")}</select></label>
+      <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports can be in any program.</p>
     </div>
     <div class="field-row">
       <label class="field" data-edit-section>Section<select name="sectionId">${sectionOptions}</select></label>
@@ -3315,6 +3382,7 @@ function bindUserManagement(main, users, sections, rerender) {
         };
         role.addEventListener("change", update);
         update();
+        linkCategoryToProgram(form);
       },
       async onSubmit(values) {
         if (!("role" in values)) values.role = user.role;
@@ -3545,15 +3613,18 @@ function attendanceSheetsFromWorkbook(workbook) {
         if (date) { block.date = date; return; }
       }
       const name = cells[1] || "";
-      const email = cells.slice(1, block.timeInColumn).find((cell) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cell)) || "";
+      const middle = cells.slice(2, block.timeInColumn);
+      const emailIndex = middle.findIndex((cell) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cell));
+      const email = emailIndex >= 0 ? middle[emailIndex] : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(name) ? name : "";
       if (!name && !email) return;
-      const extra = cells.slice(2, block.timeInColumn).filter((cell) => cell !== email);
+      const extra = emailIndex >= 0 ? middle.filter((_, position) => position !== emailIndex) : middle;
       block.rows.push({
         line: index + 1,
         name,
         course: extra[0] || "",
         yearLevel: extra[1] || "",
         program: extra[2] || "",
+        category: extra[3] || "",
         email,
         timeIn: sheetCellTime(row[block.timeInColumn]),
         timeOut: sheetCellTime(row[block.timeOutColumn])
@@ -3571,6 +3642,7 @@ const importColumnNames = {
   fullName: ["name", "fullname", "studentname", "completename"],
   email: ["email", "institutionalemail", "emailaddress", "schoolemail", "username", "institutionalemailaddress"],
   program: ["program", "nstpprogram", "component", "nstpcomponent", "programcomponent"],
+  category: ["category", "studentcategory", "group", "track", "type", "studenttype"],
   section: ["section", "sectionname", "class", "block"],
   studentNumber: ["schoolid", "schoolidnumber", "studentnumber", "studentid", "studentidnumber", "idnumber", "idno", "id"],
   course: ["course", "degree", "degreeprogram", "courseprogram", "coursecode"],
@@ -3619,6 +3691,7 @@ function studentRowsFromTable(table) {
       suffix: value(row, "suffix"),
       email: value(row, "email"),
       program: value(row, "program"),
+      category: value(row, "category"),
       section: value(row, "section"),
       studentNumber: value(row, "studentNumber"),
       course: value(row, "course"),
@@ -3648,7 +3721,7 @@ function openStudentImport(sections, onDone) {
   root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
     <details class="import-help"><summary>Which columns does the file need?</summary>
-      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS or LTS), Section, School ID, Course (e.g. BSN), Year (1–6), Password.</p>
+      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS, LTS, or ROTC), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
       <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
@@ -3658,7 +3731,7 @@ function openStudentImport(sections, onDone) {
       <label class="field" data-import-section-field>Section for rows without one<select data-import-section><option value="">None: the file has a Section column</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
     </div>
     <div class="field-row">
-      <label class="field"><span data-import-program-label>Program for rows without one</span><select data-import-program><option value="CWTS">CWTS</option><option value="LTS">LTS</option></select></label>
+      <label class="field"><span data-import-program-label>Program for rows without one</span><select data-import-program>${programOptions()}</select></label>
       <label class="checkbox-line import-create-sections"><input type="checkbox" data-import-create-sections> Create sections from the file that do not exist yet</label>
     </div>
     <div class="form-error" role="alert" data-import-error></div>
@@ -3685,9 +3758,11 @@ function openStudentImport(sections, onDone) {
     if (event.target === root || event.target.closest("[data-close-import]")) close();
   });
   root.querySelector("[data-import-template]").addEventListener("click", () => downloadCsv("student-import-template.csv", [
-    ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Section", "School ID", "Course", "Year", "Password"],
-    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", sections[0]?.name || "Section A", "2023660", "BSN", "1", ""],
-    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", sections[0]?.name || "Section A", "2023661", "BSCE", "1", ""]
+    ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Category", "Section", "School ID", "Course", "Year", "Password"],
+    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", "Working student", sections[0]?.name || "Section A", "2023660", "BSN", "1", ""],
+    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", "Catechism", sections[0]?.name || "Section A", "2023661", "BSCE", "1", ""],
+    ["Santos", "Paolo", "", "", "paolo.santos@school.edu", "ROTC", "", sections[0]?.name || "Section A", "2023662", "BSCRIM", "1", ""],
+    ["Lim", "Angela", "", "", "angela.lim@school.edu", "CWTS", "Sports", sections[0]?.name || "Section A", "2023663", "BSED", "2", ""]
   ]));
   const options = () => ({
     defaultSection: root.querySelector("[data-import-section]").value,
@@ -3699,8 +3774,8 @@ function openStudentImport(sections, onDone) {
     const [label, tone] = labels[item.status] || [item.status, ""];
     return `<span class="badge ${tone}">${label}</span>${item.newSection && item.status !== "error" ? ` <span class="badge late">New section</span>` : ""}`;
   };
-  const resultTable = (results, showPasswords) => `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Program</th><th>Section</th><th>School ID</th><th>Course / year</th><th>Status</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${results.map((item) => `<tr>
-      <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml(item.program || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td><td>${escapeHtml([item.course, item.yearLevel ? `Year ${item.yearLevel}` : ""].filter(Boolean).join(" · ") || "—")}</td>
+  const resultTable = (results, showPasswords) => `<div class="table-wrap import-table"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Program / category</th><th>Section</th><th>School ID</th><th>Course / year</th><th>Status</th>${showPasswords ? "<th>Password</th>" : ""}</tr></thead><tbody>${results.map((item) => `<tr>
+      <td>${item.line}</td><td class="person">${escapeHtml(item.fullName || "—")}</td><td>${escapeHtml(item.email || "—")}</td><td>${escapeHtml([item.program, item.category].filter(Boolean).join(" · ") || "—")}</td><td>${escapeHtml(item.section || "—")}</td><td>${escapeHtml(item.studentNumber || "—")}</td><td>${escapeHtml([item.course, item.yearLevel ? `Year ${item.yearLevel}` : ""].filter(Boolean).join(" · ") || "—")}</td>
       <td>${statusBadge(item)}${item.message ? `<div class="small-note">${escapeHtml(item.message)}</div>` : ""}</td>
       ${showPasswords ? `<td class="file-name">${item.generatedPassword ? `<code>${escapeHtml(item.generatedPassword)}</code>` : item.status === "created" ? "From file" : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   const setSheetMode = (on) => {

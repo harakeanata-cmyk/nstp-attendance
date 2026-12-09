@@ -809,7 +809,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
 /* Section name hints */
 .section-name-hint { min-height: 18px; margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 .section-name-hint.is-bad { color: var(--red); font-weight: 600; }
-.section-duplicate-note { display: grid; gap: 3px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--amber-line); border-radius: 10px; color: var(--amber-ink); background: var(--amber-light); font-size: 13px; }
+.section-duplicate-note { display: grid; gap: 10px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--amber-line); border-radius: 10px; color: var(--amber-ink); background: var(--amber-light); font-size: 13px; }
 
 /* Sign-in header: logo, product name, and greeting centered. */
 .signin-head { display: flex; flex-direction: column; align-items: center; text-align: center; }
@@ -828,3 +828,12 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
     radial-gradient(ellipse 65% 75% at 50% 45%, #1c4a3500 0%, #0b1d1566 72%, #08150fbf 100%),
     linear-gradient(135deg, #0b2017cc 0%, #143a2ba6 45%, #1e56408c 75%, #2a6a4c80 100%); }
 .signin-wrap .auth-card { position: relative; border-color: #ffffff2e; background: color-mix(in srgb, var(--paper) 97%, transparent); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); box-shadow: 0 30px 80px #04100acc, 0 0 0 1px #ffffff14, inset 0 1px 0 #ffffffb3; }
+.section-duplicate-note > div { display: grid; gap: 3px; }
+.section-duplicate-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.section-duplicate-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 10px; border-radius: 8px; color: var(--ink); background: var(--paper); }
+.merge-choices { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.merge-choices legend { margin-bottom: 8px; font-weight: 600; font-size: 13px; }
+.merge-choice { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.merge-choice:has(input:checked) { border-color: var(--green); background: color-mix(in srgb, var(--green) 8%, var(--paper)); }
+.merge-choice span { display: grid; gap: 2px; }
+.merge-choice small { color: var(--muted); font-size: 12px; }

@@ -687,6 +687,7 @@ const auditLabels = {
   "POST /api/sections": "Created a section",
   "PATCH /api/sections/:id": "Renamed a section",
   "DELETE /api/sections/:id": "Deleted a section",
+  "POST /api/sections/merge": "Merged duplicate sections",
   "POST /api/users": "Created an account",
   "PATCH /api/users/:id": "Updated an account",
   "DELETE /api/users/:id": "Deleted an account",
@@ -1290,6 +1291,39 @@ app.patch("/api/sections/:id", requireAdmin, async (req, res) => {
   }
   req.audit = { details: `${section.name} → ${name}` };
   res.json({ ok: true, name });
+});
+
+// Merges sections whose names differ only in spaces, punctuation, or capital letters (for example SECTION A and
+// SECTIONA, made before names were compared this way). Everyone and everything in them moves to the kept section,
+// which takes the tidy form of its name; the others are deleted.
+app.post("/api/sections/merge", requireAdmin, async (req, res) => {
+  const keepId = Number(req.body?.keepId);
+  const sections = await db.prepare("SELECT id, name FROM sections").all();
+  const keep = sections.find((section) => section.id === keepId);
+  if (!keep) return res.status(404).json({ error: "Choose the section to keep." });
+  const others = sections.filter((section) => section.id !== keep.id && sectionKey(section.name) === sectionKey(keep.name));
+  if (!others.length) return res.status(409).json({ error: `${keep.name} has no duplicate sections to merge.` });
+  const name = tidySectionName(keep.name);
+  let movedStudents = 0;
+  await db.transaction(async () => {
+    const keptPermission = await db.prepare("SELECT section_id FROM scanner_permissions WHERE section_id = ?").get(keep.id);
+    for (const other of others) {
+      movedStudents += Number((await db.prepare("SELECT COUNT(*) AS count FROM users WHERE section_id = ? AND role = 'student'").get(other.id)).count);
+      await db.prepare("UPDATE users SET section_id = ? WHERE section_id = ?").run(keep.id, other.id);
+      await db.prepare("UPDATE assignments SET section_id = ? WHERE section_id = ?").run(keep.id, other.id);
+      // A section has one scanner permission: the kept section's stays; otherwise the first one found moves over.
+      const permission = await db.prepare("SELECT section_id FROM scanner_permissions WHERE section_id = ?").get(other.id);
+      if (permission && !keptPermission && !(await db.prepare("SELECT section_id FROM scanner_permissions WHERE section_id = ?").get(keep.id))) {
+        await db.prepare("UPDATE scanner_permissions SET section_id = ? WHERE section_id = ?").run(keep.id, other.id);
+      } else {
+        await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ?").run(other.id);
+      }
+      await db.prepare("DELETE FROM sections WHERE id = ?").run(other.id);
+    }
+    if (name !== keep.name) await db.prepare("UPDATE sections SET name = ? WHERE id = ?").run(name, keep.id);
+  });
+  req.audit = { details: `${others.map((section) => section.name).join(", ")} → ${name} (${movedStudents} student${movedStudents === 1 ? "" : "s"} moved)` };
+  res.json({ ok: true, name, merged: others.map((section) => section.name), movedStudents });
 });
 
 app.delete("/api/sections/:id", requireAdmin, async (req, res) => {

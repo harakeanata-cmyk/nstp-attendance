@@ -2589,17 +2589,15 @@ async function renderSections(main) {
     request("/api/users")
   ]);
   const facilitators = users.filter((user) => user.role === "facilitator");
+  const duplicateGroups = [...sections.reduce((groups, section) => groups.set(sectionKey(section.name), [...(groups.get(sectionKey(section.name)) || []), section]), new Map()).values()]
+    .filter((group) => group.length > 1);
   main.innerHTML = `${heading("Sections", "Add as many NSTP sections as you need; there is no 22-section limit.", "Class setup")}
     <section class="panel"><div class="panel-head"><div><h2>Create a section</h2><p>Section names must be unique. Extra spaces are removed, and names that differ only in spaces or capital letters (SECTION A, SECTIONA, Section   a) count as the same section.</p></div></div>
       <form id="section-form" class="toolbar"><input class="date-input" style="width:min(100%,320px)" name="name" maxlength="80" placeholder="e.g. NSTP 1 - Section A" required aria-describedby="section-name-hint"><button class="btn btn-primary" type="submit">Add section</button></form>
       <p id="section-name-hint" class="section-name-hint" role="status"></p>
       <div id="section-error" class="form-error"></div>
-      ${(() => {
-        const groups = new Map();
-        sections.forEach((section) => groups.set(sectionKey(section.name), [...(groups.get(sectionKey(section.name)) || []), section.name]));
-        const repeats = [...groups.values()].filter((names) => names.length > 1);
-        return repeats.length ? `<div class="section-duplicate-note" role="note"><strong>Possible duplicate sections</strong><span>${repeats.map((names) => names.map(escapeHtml).join(" and ")).join("; ")} differ only in spaces or capital letters. Move the students into one of them, then delete the other.</span></div>` : "";
-      })()}
+      ${duplicateGroups.length ? `<div class="section-duplicate-note" role="note"><div><strong>Duplicate sections found</strong><span>These were made before section names were checked. They differ only in spaces or capital letters, so they are the same section. Merge them to move every student, facilitator, and activity into one.</span></div>
+        <ul class="section-duplicate-list">${duplicateGroups.map((group, index) => `<li><span>${group.map((section) => `<strong>${escapeHtml(section.name)}</strong> (${section.student_count} student${section.student_count === 1 ? "" : "s"})`).join(" and ")}</span><button class="btn btn-primary btn-small" type="button" data-merge-sections="${index}">Merge into one</button></li>`).join("")}</ul></div>` : ""}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Assign facilitators below; an existing assignment will move to the selected section.</p></div></div>
       ${sections.length ? `<div class="section-grid">${sections.map((section) => {
@@ -2622,6 +2620,23 @@ async function renderSections(main) {
   }).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
     </section>`;
   bindSectionNameHint(document.querySelector("#section-form [name=name]"), document.getElementById("section-name-hint"), sections);
+  document.querySelectorAll("[data-merge-sections]").forEach((button) => button.addEventListener("click", () => {
+    const group = duplicateGroups[Number(button.dataset.mergeSections)];
+    // Suggest keeping the section already written the tidy way, otherwise the one with the most students.
+    const suggested = group.find((section) => section.name === tidySectionName(section.name)) ||
+      [...group].sort((a, b) => b.student_count - a.student_count)[0];
+    openFormModal({
+      title: "Merge duplicate sections",
+      description: `The merged section will be named “${escapeHtml(tidySectionName(suggested.name))}”. Choose the section to keep. Students, facilitators, scanner access, and activities from the others move into it, and the others are deleted. Attendance records stay with each student.`,
+      fields: `<fieldset class="merge-choices"><legend>Keep this section</legend>${group.map((section) => `<label class="merge-choice"><input type="radio" name="keepId" value="${section.id}" ${section.id === suggested.id ? "checked" : ""}><span><strong>${escapeHtml(section.name)}</strong><small>${section.student_count} student${section.student_count === 1 ? "" : "s"}${tidySectionName(section.name) !== section.name ? ` · will be renamed “${escapeHtml(tidySectionName(section.name))}”` : ""}</small></span></label>`).join("")}</fieldset>`,
+      submitLabel: "Merge sections",
+      async onSubmit(values) {
+        const result = await request("/api/sections/merge", { method: "POST", body: { keepId: Number(values.keepId) } });
+        showToast(`Merged ${result.merged.join(", ")} into ${result.name}: ${result.movedStudents} student${result.movedStudents === 1 ? "" : "s"} moved.`);
+        await renderSections(main);
+      }
+    });
+  }));
   document.getElementById("section-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = tidySectionName(new FormData(event.currentTarget).get("name"));

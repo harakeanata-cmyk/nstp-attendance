@@ -743,3 +743,37 @@ td .btn-small { min-height: 30px; padding: 4px 10px; }
 .demo-login { gap: 10px; }
 /* Keyboard focus ring for links and selects that had none. */
 a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 45%, transparent); outline-offset: 2px; border-radius: 6px; }
+
+/* Saturday-only attendance dates: arrows step one Saturday at a time. */
+.saturday-picker { display: inline-flex; align-items: stretch; gap: 4px; }
+.saturday-picker .date-input, .saturday-picker input[type="date"] { min-width: 150px; }
+.saturday-step { display: inline-grid; width: 34px; flex: none; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--text-soft); background: var(--paper); cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.saturday-step:hover { border-color: var(--line-strong); color: var(--ink); background: var(--hover-soft); }
+.saturday-step:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 45%, transparent); outline-offset: 2px; }
+.saturday-step .ui-icon { width: 16px; height: 16px; }
+.field .saturday-picker { display: flex; }
+.field .saturday-picker input { flex: 1; }
+/* Saturdays without a session. */
+.badge.no-session { color: var(--text-soft); background: var(--chip); }
+.no-session-note { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.no-session-note strong { display: block; color: var(--ink); font-size: 14px; }
+.no-session-note span { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.no-session-icon { display: inline-grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 9px; color: var(--amber); background: var(--amber-light); }
+.no-session-icon .ui-icon { width: 18px; height: 18px; }
+.session-day { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.session-day:empty { display: none; }
+.session-day-text { display: flex; align-items: center; gap: 10px; }
+.session-day-text strong { display: block; color: var(--ink); font-size: 14px; }
+.session-day-text span { color: var(--muted); font-size: 13px; }
+.session-day-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 18%, transparent); }
+.session-day.is-off .session-day-dot { background: var(--amber); box-shadow: 0 0 0 4px color-mix(in srgb, var(--amber) 20%, transparent); }
+.session-off-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.session-off-form input { min-width: 240px; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--paper); font-size: 13px; }
+.session-day-error:empty { display: none; }
+.session-day-error { flex-basis: 100%; margin: 0; }
+.no-session-summary { margin: 0 0 12px; }
+@media (max-width: 540px) {
+  .session-off-form, .session-off-form input { width: 100%; min-width: 0; }
+  .saturday-picker { width: 100%; }
+  .saturday-picker input { flex: 1; min-width: 0; }
+}

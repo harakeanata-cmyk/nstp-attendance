@@ -271,6 +271,69 @@ function displayDate(date) {
   }).format(new Date(`${date}T12:00:00Z`));
 }
 
+// NSTP sessions are held on Saturdays: admin attendance dates are always Saturdays.
+function isSaturday(date) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(date)) && new Date(`${date}T12:00:00Z`).getUTCDay() === 6;
+}
+
+function shiftDays(date, days) {
+  const value = new Date(`${date}T12:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function saturdayOnOrBefore(date) {
+  return shiftDays(date, -((new Date(`${date}T12:00:00Z`).getUTCDay() + 1) % 7));
+}
+
+// The closest Saturday: Sunday to Tuesday go back to the Saturday before, Wednesday to Friday go
+// ahead to the coming Saturday.
+function nearestSaturday(date) {
+  const since = (new Date(`${date}T12:00:00Z`).getUTCDay() + 1) % 7;
+  return since <= 3 ? shiftDays(date, -since) : shiftDays(date, 7 - since);
+}
+
+function longDate(date) {
+  return new Intl.DateTimeFormat("en", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" })
+    .format(new Date(`${date}T12:00:00Z`));
+}
+
+// Turns a date field into a Saturday picker: the calendar offers Saturdays only (step of 7 days from
+// a Saturday), a typed weekday moves to the nearest Saturday, and arrow buttons step a week at a time.
+// Call it before adding the field's own change handler, so that handler sees the Saturday.
+function makeSaturdayOnly(input) {
+  if (!input || input.dataset.saturdayOnly) return;
+  input.dataset.saturdayOnly = "true";
+  input.min = "2000-01-01";
+  input.step = "7";
+  input.title = "NSTP sessions are held on Saturdays.";
+  input.addEventListener("change", () => {
+    if (!input.value || isSaturday(input.value)) return;
+    const moved = nearestSaturday(input.value);
+    input.value = moved;
+    showToast(`Sessions are on Saturdays, so the date was set to ${longDate(moved)}.`);
+  });
+  const wrap = document.createElement("span");
+  wrap.className = "saturday-picker";
+  const step = (days, label, path) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "saturday-step";
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.innerHTML = svgIcon(path);
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      const base = isSaturday(input.value) ? input.value : saturdayOnOrBefore(input.value || state.today);
+      input.value = shiftDays(base, days);
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    return button;
+  };
+  input.parentNode.insertBefore(wrap, input);
+  wrap.append(step(-7, "Previous Saturday", '<path d="m15 18-6-6 6-6"/>'), input, step(7, "Next Saturday", '<path d="m9 18 6-6-6-6"/>'));
+}
+
 function displayTime(time) {
   if (!time) return "—";
   const [hours, minutes] = time.split(":").map(Number);
@@ -283,7 +346,8 @@ function attendanceBadgeClass(student) {
   return student.attendance === "time out" ? "time-out" :
     student.attendance === "voided" ? "voided" :
     student.attendance === "not yet" ? "not-yet" :
-    student.attendance === "not enrolled" ? "not-enrolled" : student.attendance;
+    student.attendance === "not enrolled" ? "not-enrolled" :
+    student.attendance === "no session" ? "no-session" : student.attendance;
 }
 
 function renderStartupError(error) {
@@ -1583,10 +1647,13 @@ function semesterReportDetails(semester) {
   const assignmentNote = outsideTermSessions
     ? ` · ${outsideTermSessions} scanned Saturday session${outsideTermSessions === 1 ? "" : "s"} assigned outside the term dates`
     : "";
-  return `${displayDate(semester.startDate)}–${displayDate(semester.endDate)} · ${Number(semester.scheduledSaturdays)} Saturdays in term · ${progress}${assignmentNote}`;
+  const noSessionCount = Array.isArray(semester.noSessionDates) ? semester.noSessionDates.length : 0;
+  const sessionNote = noSessionCount ? ` (${noSessionCount} Saturday${noSessionCount === 1 ? "" : "s"} without a session)` : "";
+  return `${displayDate(semester.startDate)}–${displayDate(semester.endDate)} · ${Number(semester.scheduledSaturdays)} session Saturdays in term${sessionNote} · ${progress}${assignmentNote}`;
 }
 
 async function renderAttendance(main) {
+  if (state.user.role === "admin" && !isSaturday(state.sessionDate)) state.sessionDate = saturdayOnOrBefore(state.sessionDate);
   const [students, semester] = await Promise.all([
     request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`),
     request("/api/attendance/semester")
@@ -1610,6 +1677,7 @@ async function renderAttendance(main) {
     </section>` : ""}
     ${voidRequestPanel}
     <section class="panel"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One IN and one OUT record per student per date.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Filter by date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
+    ${students.noSession ? `<div class="no-session-note" role="status"><span class="no-session-icon" aria-hidden="true">${icons.schedule}</span><div><strong>No session on ${escapeHtml(longDate(students.date))}</strong><span>${escapeHtml(students.noSession.reason)}${students.noSession.source === "holiday" ? " (holiday)" : ""}. Nobody is marked absent for this date${state.user.role === "admin" ? "; to hold a session anyway, open Session times." : "."}</span></div></div>` : ""}
     <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
       ${sectionAttendance.length
@@ -1689,6 +1757,7 @@ async function renderAttendance(main) {
       button.disabled = false;
     }
   }));
+  if (state.user.role === "admin") makeSaturdayOnly(document.getElementById("session-date"));
   document.getElementById("session-date").addEventListener("change", async (event) => {
     const chosen = event.currentTarget.value;
     if (!chosen) return;
@@ -1759,7 +1828,7 @@ function normalizePortalView(view) {
 }
 
 async function renderSessionSchedule(main) {
-  let selectedDate = state.sessionDate;
+  let selectedDate = isSaturday(state.sessionDate) ? state.sessionDate : saturdayOnOrBefore(state.sessionDate);
   let schedules;
   try {
     schedules = Object.fromEntries(await Promise.all(programList.map(async (program) => [
@@ -1811,13 +1880,103 @@ async function renderSessionSchedule(main) {
   main.innerHTML = `${heading("Attendance session times", "Set a check-in and check-out schedule for any attendance date.", "Admin settings")}
     <section class="panel">
       <div class="panel-head"><div><h2>Session schedule</h2><p>Unconfigured dates use the default times shown below.</p></div>
-        <div class="field"><label for="schedule-date">Attendance date</label><input class="date-input" id="schedule-date" type="date" value="${escapeHtml(selectedDate)}"></div>
+        <div class="field"><label for="schedule-date">Attendance date (Saturday)</label><input class="date-input" id="schedule-date" type="date" value="${escapeHtml(selectedDate)}"></div>
       </div>
+      <div id="session-day" class="session-day" aria-live="polite"></div>
       <p class="subtle">Late check-ins remain accepted after the on-time time. Check-out is allowed only within its configured time range.</p>
       <div id="schedule-forms" class="assignment-list"></div>
+    </section>
+    <section class="panel" id="no-session-panel">
+      <div class="panel-head"><div><h2>Saturdays without a session</h2><p>Philippine holidays that fall on a Saturday have no session automatically. Mark other Saturdays (typhoons, Eid'l Fitr, school events) from the attendance date above. Absences are never counted for these dates.</p></div>
+        <select class="pill-select" id="no-session-semester" aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select></div>
+      <div id="no-session-list"></div>
     </section>`;
   setScheduleForms();
   const dateInput = document.getElementById("schedule-date");
+  makeSaturdayOnly(dateInput);
+  const sessionDayLabel = (day) => day.session
+    ? day.source === "held" ? `Session held on a holiday (${day.holiday})` : "Regular Saturday session"
+    : `No session · ${day.reason}`;
+  const drawSessionDay = (day) => {
+    const box = document.getElementById("session-day");
+    box.className = `session-day ${day.session ? "is-session" : "is-off"}`;
+    box.innerHTML = `<div class="session-day-text"><span class="session-day-dot" aria-hidden="true"></span><div><strong>${escapeHtml(longDate(day.date))}</strong><span>${escapeHtml(sessionDayLabel(day))}</span></div></div>
+      ${day.session
+        ? `<form class="session-off-form"><label class="sr-only" for="no-session-reason">Reason for no session</label><input id="no-session-reason" name="reason" maxlength="120" placeholder="Reason, e.g. Typhoon or school event" value="${escapeHtml(day.holiday || "")}"><button class="btn btn-secondary btn-small" type="submit">Mark as no session</button></form>`
+        : `<button class="btn btn-secondary btn-small" type="button" data-hold-session>${day.source === "holiday" ? "Hold a session anyway" : "Restore the session"}</button>`}
+      <div class="form-error session-day-error"></div>`;
+    const save = async (noSession, reason = "") => {
+      const error = box.querySelector(".session-day-error");
+      error.textContent = "";
+      box.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+      try {
+        const updated = await request("/api/session-calendar", { method: "PUT", body: { date: day.date, noSession, reason } });
+        drawSessionDay({ ...day, ...updated });
+        showToast(updated.session ? `${longDate(day.date)} has a session.` : `${longDate(day.date)} has no session: ${updated.reason}.`);
+        await loadNoSessionList();
+      } catch (failure) {
+        error.textContent = errorText(failure);
+        box.querySelectorAll("button").forEach((button) => { button.disabled = false; });
+      }
+    };
+    box.querySelector(".session-off-form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      save(true, event.currentTarget.elements.reason.value);
+    });
+    box.querySelector("[data-hold-session]")?.addEventListener("click", () => save(false));
+  };
+  const loadSessionDay = async (date) => {
+    try {
+      drawSessionDay((await request(`/api/session-calendar?date=${encodeURIComponent(date)}`)).day);
+    } catch (failure) {
+      document.getElementById("session-day").innerHTML = `<div class="form-error">${escapeHtml(errorText(failure))}</div>`;
+    }
+  };
+  const semesterPick = document.getElementById("no-session-semester");
+  const loadNoSessionList = async () => {
+    const list = document.getElementById("no-session-list");
+    try {
+      const calendar = await request(`/api/session-calendar?semester=${encodeURIComponent(semesterPick.value)}`);
+      const rows = calendar.saturdays.filter((day) => !day.session || day.source === "held");
+      const sessions = calendar.saturdays.filter((day) => day.session).length;
+      list.innerHTML = `<p class="subtle no-session-summary">${escapeHtml(displayDate(calendar.startDate))}–${escapeHtml(displayDate(calendar.endDate))} · ${sessions} session Saturday${sessions === 1 ? "" : "s"} · ${calendar.saturdays.length - sessions} without a session</p>${rows.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Saturday</th><th>Reason</th><th>Type</th><th>Action</th></tr></thead><tbody>${rows.map((day) => `<tr>
+          <td><button class="student-profile-link" type="button" data-pick-saturday="${escapeHtml(day.date)}">${escapeHtml(longDate(day.date))}</button></td>
+          <td>${escapeHtml(day.session ? day.holiday : day.reason)}</td>
+          <td><span class="badge ${day.session ? "present" : "no-session"}">${day.session ? "Holiday · session held" : day.source === "holiday" ? "Holiday" : "Set by admin"}</span></td>
+          <td><button class="btn btn-secondary btn-small" type="button" data-toggle-saturday="${escapeHtml(day.date)}" data-no-session="${day.session ? "true" : "false"}">${day.session ? "Cancel the session" : day.source === "holiday" ? "Hold a session anyway" : "Restore the session"}</button></td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Every Saturday this semester has a session.</div>`}`;
+      list.querySelectorAll("[data-pick-saturday]").forEach((button) => button.addEventListener("click", () => {
+        dateInput.value = button.dataset.pickSaturday;
+        dateInput.dispatchEvent(new Event("change", { bubbles: true }));
+        dateInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      }));
+      list.querySelectorAll("[data-toggle-saturday]").forEach((button) => button.addEventListener("click", async () => {
+        button.disabled = true;
+        const day = calendar.saturdays.find((item) => item.date === button.dataset.toggleSaturday);
+        try {
+          const noSession = button.dataset.noSession === "true";
+          const updated = await request("/api/session-calendar", { method: "PUT", body: { date: day.date, noSession, reason: noSession ? day.holiday || "" : "" } });
+          showToast(updated.session ? `${longDate(day.date)} has a session.` : `${longDate(day.date)} has no session: ${updated.reason}.`);
+          await loadNoSessionList();
+          if (day.date === selectedDate) await loadSessionDay(selectedDate);
+        } catch (failure) {
+          showToast(errorText(failure), "bad");
+          button.disabled = false;
+        }
+      }));
+    } catch (failure) {
+      list.innerHTML = `<div class="form-error">${escapeHtml(errorText(failure))}</div>`;
+    }
+  };
+  semesterPick.addEventListener("change", loadNoSessionList);
+  request(`/api/session-calendar?date=${encodeURIComponent(selectedDate)}`).then((calendar) => {
+    semesterPick.value = String(calendar.semester);
+    drawSessionDay(calendar.day);
+    return loadNoSessionList();
+  }).catch((failure) => {
+    document.getElementById("session-day").innerHTML = `<div class="form-error">${escapeHtml(errorText(failure))}</div>`;
+  });
   dateInput.addEventListener("change", async () => {
     const chosen = dateInput.value;
     if (!chosen) return;
@@ -1828,7 +1987,9 @@ async function renderSessionSchedule(main) {
       ]));
       schedules = Object.fromEntries(updatedSchedules);
       selectedDate = chosen;
+      state.sessionDate = chosen;
       setScheduleForms();
+      await loadSessionDay(chosen);
     } catch (error) {
       dateInput.value = selectedDate;
       window.alert(`Unable to load program schedules: ${errorText(error)}`);
@@ -3229,7 +3390,8 @@ async function renderPrograms(main) {
     facilitatorsBySection.set(state.user.sectionName, [state.user.fullName]);
   }
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const today = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
+  const sessionDay = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
+  const today = admin && !isSaturday(sessionDay) ? saturdayOnOrBefore(sessionDay) : sessionDay;
   main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`, "Programs")}
     <section class="panel"><div class="program-filters">
       <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
@@ -3336,6 +3498,7 @@ async function renderPrograms(main) {
       button.disabled = false;
     }
   };
+  if (admin) makeSaturdayOnly(document.getElementById("program-date"));
   main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
   main.querySelector(".program-rotc-export")?.addEventListener("click", (event) => exportRotc(event.currentTarget));
   document.getElementById("program-search").addEventListener("input", draw);

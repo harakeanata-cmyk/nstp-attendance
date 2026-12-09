@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { calculateStanding, checkInStatus, isWithinTimeWindow, saturdayCount } = require("../attendance-policy");
+const { calculateStanding, checkInStatus, isWithinTimeWindow, saturdayCount, sessionSaturdayCount } = require("../attendance-policy");
+const { holidayName, easterSunday } = require("../session-calendar");
 
 test("check-in is on time through 8:00:59 and late starting at 8:01", () => {
   assert.equal(checkInStatus("08:00:00"), "present");
@@ -64,4 +65,37 @@ test("weekday scans do not affect Saturday attendance standing", () => {
 test("Saturday count includes both endpoints and ignores non-Saturdays", () => {
   assert.equal(saturdayCount("2026-11-01", "2026-11-28"), 4);
   assert.equal(saturdayCount("2026-11-29", "2026-12-04"), 0);
+});
+
+test("choosing a later date does not count Saturdays that have not happened yet", () => {
+  const history = [{ session_date: "2026-11-07", status: "present" }];
+  // Today is Tuesday 2026-11-10; the admin looks ahead to Saturday 2026-12-19.
+  assert.deepEqual(calculateStanding("2026-11-01", "2026-12-19", "2026-11-10", history), {
+    lates: 0,
+    absences: 0,
+    dropped: false
+  });
+  assert.deepEqual(calculateStanding("2026-11-01", "2026-12-19", "2026-11-10", history),
+    calculateStanding("2026-11-01", "2026-11-10", "2026-11-10", history));
+});
+
+test("Saturdays without a session are never counted as absences", () => {
+  const noSession = new Set(["2026-11-14", "2026-11-21"]);
+  const history = [
+    { session_date: "2026-11-07", status: "present" },
+    { session_date: "2026-11-28", status: "present" }
+  ];
+  assert.deepEqual(calculateStanding("2026-11-01", "2026-11-28", "2026-12-01", history, (date) => noSession.has(date)), {
+    lates: 0,
+    absences: 0,
+    dropped: false
+  });
+  assert.equal(sessionSaturdayCount("2026-11-01", "2026-11-30", (date) => noSession.has(date)), 2);
+});
+
+test("Philippine holidays that fall on a Saturday are recognized", () => {
+  assert.equal(holidayName("2027-12-25"), "Christmas Day");
+  assert.equal(holidayName("2026-04-04"), "Black Saturday");
+  assert.equal(easterSunday(2026), "2026-04-05");
+  assert.equal(holidayName("2026-11-28"), null);
 });

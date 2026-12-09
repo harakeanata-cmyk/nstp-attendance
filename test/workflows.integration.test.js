@@ -920,7 +920,9 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(secondSemesterReport.status, 200, secondSemesterReport.data.error);
   assert.equal(secondSemesterReport.data.startDate, "2026-12-22");
   assert.equal(secondSemesterReport.data.endDate, "2027-06-21");
-  assert.equal(secondSemesterReport.data.scheduledSaturdays, 26);
+  // Black Saturday (Mar 27), Labor Day (May 1), and Independence Day (Jun 12) fall on Saturdays in 2027.
+  assert.equal(secondSemesterReport.data.scheduledSaturdays, 23);
+  assert.deepEqual(secondSemesterReport.data.noSessionDates.map((item) => item.date), ["2027-03-27", "2027-05-01", "2027-06-12"]);
   const secondSemesterStudent = secondSemesterReport.data.students.find((student) => student.user_id === studentA.id);
   assert.equal(secondSemesterStudent.sessions_counted, 0);
   assert.equal(secondSemesterStudent.attendance_rate, null);
@@ -928,8 +930,13 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(facilitatorSemester.data.students.length, 2);
   const studentSemester = await studentClient.request("/api/attendance/semester");
   assert.deepEqual(studentSemester.data.students.map((student) => student.user_id), [studentA.id]);
+  // Looking ahead to next Saturday counts only sessions that have already happened, so choosing a
+  // later date never adds absences (today's session is still in progress).
   const nextSessionAttendance = await admin.request("/api/attendance?date=2026-12-12");
-  assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).absences, 1);
+  const todayAttendance = await admin.request(`/api/attendance?date=${sessionDate}`);
+  assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).absences,
+    todayAttendance.data.students.find((student) => student.user_id === studentA.id).absences);
+  assert.equal(nextSessionAttendance.data.students.find((student) => student.user_id === studentA.id).dropped, false);
   assert.equal(studentSession.role, "student");
   assert.equal(studentB.role, "student");
 

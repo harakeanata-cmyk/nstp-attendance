@@ -94,6 +94,14 @@ test("students can request a program transfer only within two weeks of enrollmen
     assert.equal((await student("POST", "/api/program-transfers", { toProgram: "ROTC", reason: "A second request" })).status, 409);
     assert.equal((await student("PATCH", `/api/program-transfers/${first.data.id}`, { status: "approved" })).status, 403);
 
+    // Only admins review transfers; facilitators cannot see or review them.
+    assert.equal((await admin("POST", "/api/users", {
+      lastName: "Reyes", firstName: "Fe", email: "fe@school.edu", password: "Password123!", role: "facilitator", sectionId
+    })).status, 201);
+    const facilitator = await signIn(app.baseUrl, "fe@school.edu");
+    assert.equal((await facilitator("GET", "/api/program-transfers")).status, 403);
+    assert.equal((await facilitator("PATCH", `/api/program-transfers/${first.data.id}`, { status: "approved" })).status, 403);
+
     const approved = await admin("PATCH", `/api/program-transfers/${first.data.id}`, { status: "approved", note: "OK" });
     assert.equal(approved.status, 200);
     assert.equal(approved.data.program, "LTS");

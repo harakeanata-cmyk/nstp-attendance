@@ -3018,7 +3018,7 @@ app.post("/api/attendance/:studentId/void-request", requireAuth, async (req, res
 // ---------- Program transfer requests ----------
 // A student can ask to move to another program (CWTS, LTS, or ROTC) during the first two weeks after enrollment
 // (the day the account was enrolled plus 14 days). After that the request form is closed. An admin, or the
-// facilitator of the student's section, approves or rejects the request; approval changes the student's program.
+// Only an admin approves or rejects the request; approval changes the student's program.
 const programTransferWindowDays = 14;
 
 function localDateOf(timestamp) {
@@ -3068,18 +3068,15 @@ app.get("/api/program-transfers", requireAuth, async (req, res) => {
       requests: requests.map(programTransferRow)
     });
   }
-  if (!["admin", "facilitator"].includes(req.user.role)) return res.status(403).json({ error: "Not available for this account." });
-  const sectionOnly = req.user.role === "facilitator";
-  if (sectionOnly && !req.user.sectionId) return res.json({ requests: [] });
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Only an admin can review program transfer requests." });
   const requests = await db.prepare(`
     SELECT requests.*, users.full_name, users.username, users.category, users.program AS current_program,
            users.created_at AS created_at_user, sections.name AS section_name
     FROM program_transfer_requests AS requests
     JOIN users ON users.id = requests.user_id
     LEFT JOIN sections ON sections.id = users.section_id
-    ${sectionOnly ? "WHERE users.section_id = ?" : ""}
     ORDER BY CASE requests.status WHEN 'pending' THEN 0 ELSE 1 END, requests.created_at DESC, requests.id DESC
-  `).all(...(sectionOnly ? [req.user.sectionId] : []));
+  `).all();
   res.json({ requests: requests.map(programTransferRow) });
 });
 
@@ -3124,9 +3121,7 @@ app.post("/api/program-transfers/:id/cancel", requireAuth, async (req, res) => {
 });
 
 app.patch("/api/program-transfers/:id", requireAuth, async (req, res) => {
-  if (!["admin", "facilitator"].includes(req.user.role)) {
-    return res.status(403).json({ error: "Only a facilitator or admin can review program transfer requests." });
-  }
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Only an admin can review program transfer requests." });
   const status = req.body?.status;
   if (!["approved", "rejected"].includes(status)) return res.status(400).json({ error: "Choose approve or reject." });
   const note = typeof req.body?.note === "string" ? req.body.note.replace(/\s+/g, " ").trim().slice(0, 300) : "";
@@ -3136,9 +3131,6 @@ app.patch("/api/program-transfers/:id", requireAuth, async (req, res) => {
     WHERE requests.id = ?
   `).get(Number(req.params.id));
   if (!request) return res.status(404).json({ error: "Transfer request not found." });
-  if (req.user.role === "facilitator" && request.section_id !== req.user.sectionId) {
-    return res.status(403).json({ error: "You can review transfer requests only for students in your assigned section." });
-  }
   if (request.status !== "pending") return res.status(409).json({ error: "This transfer request has already been reviewed." });
   // A category the new program does not allow (for example Sports when moving to LTS) is cleared.
   const allowed = categoryPrograms(request.category);

@@ -603,7 +603,7 @@ function portalNavigation() {
     ...(admin || state.user.role === "facilitator" ? [["programs", "Program list"]] : []),
     ["submissions", "Assignments"],
     ...(state.user.role === "student" ? [["transfer", "Program transfer"]] : []),
-    ...(admin || state.user.role === "facilitator" ? [["transfer", "Program transfers"]] : []),
+    ...(admin ? [["transfer", "Program transfers"]] : []),
     ...(admin ? [["audit", "Audit history"]] : [])
   ];
 }
@@ -3649,7 +3649,7 @@ async function renderStudentProgramTransfer(main) {
       ${pendingCard}
       ${form}
       ${data.open && pending ? `<p class="subtle transfer-help">You can have one request at a time. Cancel it to send a different one.</p>` : ""}
-      ${data.open ? `<p class="subtle transfer-help">An admin or your section facilitator reviews the request. If it is approved, your program changes right away.</p>` : ""}
+      ${data.open ? `<p class="subtle transfer-help">An admin reviews the request. If it is approved, your program changes right away.</p>` : ""}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Your requests</h2><p>${data.requests.length ? `${data.requests.length} request${data.requests.length === 1 ? "" : "s"}` : "No transfer requests yet."}</p></div></div>
       ${data.requests.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Reason</th><th>Sent</th><th>Status</th><th>Review</th></tr></thead><tbody>${data.requests.map((item) => `<tr>
@@ -3707,7 +3707,7 @@ async function renderProgramTransferReview(main) {
     const allowed = categoryPrograms(item.category);
     return item.category && allowed && !allowed.includes(item.toProgram) ? `<div class="subtle transfer-warning">Category ${escapeHtml(item.category)} will be removed (not under ${escapeHtml(item.toProgram)}).</div>` : "";
   };
-  main.innerHTML = `${heading("Program transfers", admin ? "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment." : `Review transfer requests from students in ${escapeHtml(state.user.sectionName || "your section")}. Students can request only within two weeks of enrollment.`, "Requests")}
+  main.innerHTML = `${heading("Program transfers", "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment.", "Requests")}
     <section class="panel"><div class="panel-head"><div><h2>Waiting for review</h2><p>Approving changes the student's program right away.</p></div><span class="badge ${pending.length ? "late" : ""}">${pending.length} pending</span></div>
       ${pending.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Reason</th><th>Sent</th><th>Action</th></tr></thead><tbody>${pending.map((item) => `<tr>
         <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>

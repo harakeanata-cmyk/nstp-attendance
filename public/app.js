@@ -121,6 +121,8 @@ const iconPaths = {
   download: `<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`,
   upload: `<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/>`,
   logout: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`,
+  transfer: `<path d="M4 8h14"/><path d="m14 4 4 4-4 4"/><path d="M20 16H6"/><path d="m10 12-4 4 4 4"/>`,
+  lock: `<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`,
   more: `<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>`,
   close: `<path d="M18 6 6 18M6 6l12 12"/>`,
   arrowUp: `<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>`
@@ -189,6 +191,8 @@ const icons = {
   download: svgIcon(iconPaths.download),
   upload: svgIcon(iconPaths.upload),
   logout: svgIcon(iconPaths.logout),
+  transfer: svgIcon(iconPaths.transfer),
+  lock: svgIcon(iconPaths.lock),
   more: svgIcon(iconPaths.more),
   close: svgIcon(iconPaths.close),
   arrowUp: svgIcon(iconPaths.arrowUp)
@@ -598,6 +602,8 @@ function portalNavigation() {
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
     ...(admin || state.user.role === "facilitator" ? [["programs", "Program list"]] : []),
     ["submissions", "Assignments"],
+    ...(state.user.role === "student" ? [["transfer", "Program transfer"]] : []),
+    ...(admin || state.user.role === "facilitator" ? [["transfer", "Program transfers"]] : []),
     ...(admin ? [["audit", "Audit history"]] : [])
   ];
 }
@@ -608,6 +614,7 @@ const navigationGroups = [
   ["Daily", ["overview", "attendance", "scanner", "schedule"]],
   ["People", ["roster", "sections", "programs", "permissions"]],
   ["Coursework", ["submissions"]],
+  ["Requests", ["transfer"]],
   ["Records", ["audit"]]
 ];
 
@@ -646,7 +653,7 @@ function navigationMarkup(nav) {
 }
 
 function shortNavLabel(key, label) {
-  return { roster: state.user.role === "admin" ? "Users" : "Section", scanner: "Scanner", submissions: "Assignments", schedule: "Sessions", programs: "Programs", permissions: "Access", audit: "Audit" }[key] || label;
+  return { transfer: "Transfer", roster: state.user.role === "admin" ? "Users" : "Section", scanner: "Scanner", submissions: "Assignments", schedule: "Sessions", programs: "Programs", permissions: "Access", audit: "Audit" }[key] || label;
 }
 
 function bindNavigationExtras() {
@@ -823,6 +830,7 @@ async function renderView() {
     permissions: renderScannerPermissions,
     submissions: renderSubmissions,
     programs: renderPrograms,
+    transfer: renderProgramTransfer,
     audit: renderAudit
   };
   try {
@@ -3597,6 +3605,145 @@ function attendanceSheet({ sectionName, program, facilitators, date, students, t
   ];
   const tab = program ? `${section.slice(0, 31 - program.length - 3).trim()} - ${program}` : section;
   return { name: tab, widths: [5, 40, 13, 5, 9, 16, 30, 13, 13], merges: ["B1:G1", "B2:I2"], rows };
+}
+
+// ---------- Program transfer (students request; admins and section facilitators review) ----------
+
+const transferStatusLabels = { pending: "Pending", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
+const transferStatusBadges = { pending: "late", approved: "submitted", rejected: "absent", cancelled: "not-yet" };
+
+function transferStatusBadge(status) {
+  return `<span class="badge ${transferStatusBadges[status] || ""}">${escapeHtml(transferStatusLabels[status] || status)}</span>`;
+}
+
+function transferMove(from, to) {
+  return `<span class="transfer-move"><span class="badge">${escapeHtml(from)}</span><span class="transfer-arrow" aria-label="to">→</span><span class="badge">${escapeHtml(to)}</span></span>`;
+}
+
+async function renderProgramTransfer(main) {
+  if (state.user.role === "student") return renderStudentProgramTransfer(main);
+  return renderProgramTransferReview(main);
+}
+
+async function renderStudentProgramTransfer(main) {
+  const data = await request("/api/program-transfers");
+  const pending = data.requests.find((item) => item.status === "pending");
+  const choices = programList.filter((program) => program !== data.program);
+  const windowNote = data.open
+    ? `<div class="transfer-window is-open" role="status"><span class="transfer-window-icon" aria-hidden="true">${icons.schedule}</span><div><strong>Transfer period open until ${escapeHtml(displayDate(data.lastDate))}</strong><span>${data.daysLeft === 0 ? "Today is the last day" : `${data.daysLeft} day${data.daysLeft === 1 ? "" : "s"} left`} · You can ask to change your program within ${data.windowDays} days of enrollment (enrolled ${escapeHtml(displayDate(data.enrolledDate))}).</span></div></div>`
+    : `<div class="transfer-window is-closed" role="status"><span class="transfer-window-icon" aria-hidden="true">${icons.lock}</span><div><strong>Transfer period closed on ${escapeHtml(displayDate(data.lastDate))}</strong><span>Program transfers can only be requested within ${data.windowDays} days of enrollment (enrolled ${escapeHtml(displayDate(data.enrolledDate))}). Your program can no longer be changed.</span></div></div>`;
+  const form = !data.open || pending ? "" : `<form id="transfer-form" class="transfer-form">
+      <div class="field-row">
+        <label class="field">Move to<select name="toProgram" id="transfer-program" required><option value="">Choose a program</option>${choices.map((program) => `<option value="${program}">${program} · ${escapeHtml(programFullNames[program])}</option>`).join("")}</select></label>
+        <div class="field transfer-current"><span>Current program</span><strong>${escapeHtml(data.program)} · ${escapeHtml(programFullNames[data.program] || "")}</strong></div>
+      </div>
+      <p id="transfer-category-note" class="transfer-category-note hidden" role="status"></p>
+      <label class="field">Reason<textarea name="reason" id="transfer-reason" rows="3" minlength="5" maxlength="500" required placeholder="Why do you want to move to this program?"></textarea><span class="field-hint"><span id="transfer-reason-count">0</span>/500</span></label>
+      <div id="transfer-error" class="form-error" role="alert"></div>
+      <div class="transfer-actions"><button class="btn btn-primary" type="submit">${icons.transfer}<span>Send transfer request</span></button></div>
+    </form>`;
+  const pendingCard = pending ? `<div class="transfer-pending"><div><strong>Request waiting for review</strong><span>${transferMove(pending.fromProgram, pending.toProgram)} · sent ${escapeHtml(displayTimestamp(pending.createdAt))}</span><p>${escapeHtml(pending.reason)}</p></div><button class="btn btn-secondary btn-small" type="button" data-cancel-transfer="${pending.id}">Cancel request</button></div>` : "";
+  main.innerHTML = `${heading("Program transfer", "Ask to move to another NSTP program during your first two weeks after enrollment.", "Requests")}
+    <section class="panel"><div class="panel-head"><div><h2>Your program</h2><p>${escapeHtml(data.program)} · ${escapeHtml(programFullNames[data.program] || "")}${data.category ? ` · Category: ${escapeHtml(data.category)}` : ""}</p></div></div>
+      ${windowNote}
+      ${pendingCard}
+      ${form}
+      ${data.open && pending ? `<p class="subtle transfer-help">You can have one request at a time. Cancel it to send a different one.</p>` : ""}
+      ${data.open ? `<p class="subtle transfer-help">An admin or your section facilitator reviews the request. If it is approved, your program changes right away.</p>` : ""}
+    </section>
+    <section class="panel"><div class="panel-head"><div><h2>Your requests</h2><p>${data.requests.length ? `${data.requests.length} request${data.requests.length === 1 ? "" : "s"}` : "No transfer requests yet."}</p></div></div>
+      ${data.requests.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Reason</th><th>Sent</th><th>Status</th><th>Review</th></tr></thead><tbody>${data.requests.map((item) => `<tr>
+        <td>${transferMove(item.fromProgram, item.toProgram)}</td><td class="transfer-reason">${escapeHtml(item.reason)}</td><td>${escapeHtml(displayTimestamp(item.createdAt))}</td><td>${transferStatusBadge(item.status)}</td>
+        <td>${item.status === "approved" || item.status === "rejected" ? `${escapeHtml(item.reviewedByName || "—")}${item.reviewNote ? `<div class="subtle">${escapeHtml(item.reviewNote)}</div>` : ""}` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Requests you send will appear here with their status.</div>`}
+    </section>`;
+  const programSelect = document.getElementById("transfer-program");
+  if (programSelect) {
+    const note = document.getElementById("transfer-category-note");
+    programSelect.addEventListener("change", () => {
+      const allowed = categoryPrograms(data.category);
+      const loses = data.category && allowed && programSelect.value && !allowed.includes(programSelect.value);
+      note.classList.toggle("hidden", !loses);
+      note.textContent = loses ? `Your category, ${data.category}, is not under ${programSelect.value}. It will be removed if the transfer is approved.` : "";
+    });
+    const reason = document.getElementById("transfer-reason");
+    reason.addEventListener("input", () => { document.getElementById("transfer-reason-count").textContent = String(reason.value.length); });
+    document.getElementById("transfer-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.currentTarget.querySelector("button[type=submit]");
+      const values = Object.fromEntries(new FormData(event.currentTarget));
+      button.disabled = true;
+      try {
+        await request("/api/program-transfers", { method: "POST", body: values });
+        showToast(`Transfer request sent: ${data.program} → ${values.toProgram}.`);
+        await renderStudentProgramTransfer(main);
+      } catch (error) {
+        document.getElementById("transfer-error").textContent = errorText(error);
+        button.disabled = false;
+      }
+    });
+  }
+  main.querySelector("[data-cancel-transfer]")?.addEventListener("click", (event) => {
+    const id = event.currentTarget.dataset.cancelTransfer;
+    confirmAction({
+      title: "Cancel transfer request?",
+      message: "Your program stays the same. You can send a new request while the transfer period is open.",
+      confirmLabel: "Cancel request",
+      onConfirm: async () => {
+        await request(`/api/program-transfers/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+        showToast("Transfer request cancelled.");
+        await renderStudentProgramTransfer(main);
+      }
+    });
+  });
+}
+
+async function renderProgramTransferReview(main) {
+  const data = await request("/api/program-transfers");
+  const admin = state.user.role === "admin";
+  const pending = data.requests.filter((item) => item.status === "pending");
+  const history = data.requests.filter((item) => item.status !== "pending");
+  const categoryWarning = (item) => {
+    const allowed = categoryPrograms(item.category);
+    return item.category && allowed && !allowed.includes(item.toProgram) ? `<div class="subtle transfer-warning">Category ${escapeHtml(item.category)} will be removed (not under ${escapeHtml(item.toProgram)}).</div>` : "";
+  };
+  main.innerHTML = `${heading("Program transfers", admin ? "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment." : `Review transfer requests from students in ${escapeHtml(state.user.sectionName || "your section")}. Students can request only within two weeks of enrollment.`, "Requests")}
+    <section class="panel"><div class="panel-head"><div><h2>Waiting for review</h2><p>Approving changes the student's program right away.</p></div><span class="badge ${pending.length ? "late" : ""}">${pending.length} pending</span></div>
+      ${pending.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Reason</th><th>Sent</th><th>Action</th></tr></thead><tbody>${pending.map((item) => `<tr>
+        <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
+        <td>${escapeHtml(item.sectionName || "—")}</td>
+        <td>${transferMove(item.fromProgram, item.toProgram)}${categoryWarning(item)}</td>
+        <td class="transfer-reason">${escapeHtml(item.reason)}</td>
+        <td>${escapeHtml(displayTimestamp(item.createdAt))}</td>
+        <td><div class="row-actions"><button class="btn btn-primary btn-small" type="button" data-review-transfer="${item.id}" data-decision="approved">Approve</button><button class="btn btn-danger btn-small" type="button" data-review-transfer="${item.id}" data-decision="rejected">Reject</button></div></td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">No transfer requests are waiting for review.</div>`}
+    </section>
+    <section class="panel"><div class="panel-head"><div><h2>Reviewed and cancelled</h2><p>${history.length} request${history.length === 1 ? "" : "s"}</p></div></div>
+      ${history.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Status</th><th>Reviewed by</th><th>Date</th></tr></thead><tbody>${history.map((item) => `<tr>
+        <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
+        <td>${escapeHtml(item.sectionName || "—")}</td>
+        <td>${transferMove(item.fromProgram, item.toProgram)}</td>
+        <td>${transferStatusBadge(item.status)}</td>
+        <td>${item.status === "cancelled" ? "Cancelled by student" : `${escapeHtml(item.reviewedByName || "—")}${item.reviewNote ? `<div class="subtle">${escapeHtml(item.reviewNote)}</div>` : ""}`}</td>
+        <td>${escapeHtml(displayTimestamp(item.reviewedAt || item.createdAt))}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Approved, rejected, and cancelled requests will appear here.</div>`}
+    </section>`;
+  main.querySelectorAll("[data-review-transfer]").forEach((button) => button.addEventListener("click", () => {
+    const item = pending.find((entry) => String(entry.id) === button.dataset.reviewTransfer);
+    const approve = button.dataset.decision === "approved";
+    openFormModal({
+      title: approve ? "Approve transfer?" : "Reject transfer?",
+      description: `${escapeHtml(item.studentName)}: ${escapeHtml(item.fromProgram)} → ${escapeHtml(item.toProgram)}. ${approve ? "The student's program changes right away." : "The student's program stays the same."}`,
+      fields: `<label class="field">Note to the student (optional)<textarea name="note" rows="2" maxlength="300"></textarea></label>${approve ? categoryWarning(item) : ""}`,
+      submitLabel: approve ? "Approve transfer" : "Reject transfer",
+      danger: !approve,
+      async onSubmit(values) {
+        const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: button.dataset.decision, note: values.note } });
+        showToast(approve ? `${result.student} moved to ${result.program}.${result.categoryCleared ? ` Category ${result.categoryCleared} removed.` : ""}` : `Transfer for ${result.student} rejected.`);
+        await renderProgramTransferReview(main);
+      }
+    });
+  }));
 }
 
 function downloadBlob(fileName, blob) {

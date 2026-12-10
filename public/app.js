@@ -3708,14 +3708,14 @@ async function renderProgramTransferReview(main) {
     return item.category && allowed && !allowed.includes(item.toProgram) ? `<div class="subtle transfer-warning">Category ${escapeHtml(item.category)} will be removed (not under ${escapeHtml(item.toProgram)}).</div>` : "";
   };
   main.innerHTML = `${heading("Program transfers", "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment.", "Requests")}
-    <section class="panel"><div class="panel-head"><div><h2>Waiting for review</h2><p>Approving changes the student's program right away.</p></div><span class="badge ${pending.length ? "late" : ""}">${pending.length} pending</span></div>
-      ${pending.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Reason</th><th>Sent</th><th>Action</th></tr></thead><tbody>${pending.map((item) => `<tr>
+    <section class="panel"><div class="panel-head"><div><h2>Waiting for review</h2><p>Open a request to read the student's reason, then approve or reject it.</p></div><span class="badge ${pending.length ? "late" : ""}">${pending.length} pending</span></div>
+      ${pending.length ? `<div class="table-wrap"><table class="transfer-pending-table"><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Reason</th><th>Sent</th><th>Action</th></tr></thead><tbody>${pending.map((item) => `<tr>
         <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
         <td>${escapeHtml(item.sectionName || "—")}</td>
-        <td>${transferMove(item.fromProgram, item.toProgram)}${categoryWarning(item)}</td>
-        <td class="transfer-reason">${escapeHtml(item.reason)}</td>
+        <td>${transferMove(item.fromProgram, item.toProgram)}</td>
+        <td><button type="button" class="transfer-reason-preview" data-review-transfer="${item.id}" title="Read the full reason">${escapeHtml(item.reason)}</button></td>
         <td>${escapeHtml(displayTimestamp(item.createdAt))}</td>
-        <td><div class="row-actions"><button class="btn btn-primary btn-small" type="button" data-review-transfer="${item.id}" data-decision="approved">Approve</button><button class="btn btn-danger btn-small" type="button" data-review-transfer="${item.id}" data-decision="rejected">Reject</button></div></td></tr>`).join("")}</tbody></table></div>`
+        <td><button class="btn btn-primary btn-small" type="button" data-review-transfer="${item.id}">Review</button></td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">No transfer requests are waiting for review.</div>`}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Reviewed and cancelled</h2><p>${history.length} request${history.length === 1 ? "" : "s"}</p></div></div>
@@ -3728,19 +3728,54 @@ async function renderProgramTransferReview(main) {
         <td>${escapeHtml(displayTimestamp(item.reviewedAt || item.createdAt))}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">Approved, rejected, and cancelled requests will appear here.</div>`}
     </section>`;
+  // Each waiting request opens in a window that shows the full reason, with Approve and Reject.
   main.querySelectorAll("[data-review-transfer]").forEach((button) => button.addEventListener("click", () => {
     const item = pending.find((entry) => String(entry.id) === button.dataset.reviewTransfer);
-    const approve = button.dataset.decision === "approved";
+    if (!item) return;
+    const detail = (label, value) => `<div class="transfer-detail"><span>${label}</span><strong>${value}</strong></div>`;
     openFormModal({
-      title: approve ? "Approve transfer?" : "Reject transfer?",
-      description: `${escapeHtml(item.studentName)}: ${escapeHtml(item.fromProgram)} → ${escapeHtml(item.toProgram)}. ${approve ? "The student's program changes right away." : "The student's program stays the same."}`,
-      fields: `<label class="field">Note to the student (optional)<textarea name="note" rows="2" maxlength="300"></textarea></label>${approve ? categoryWarning(item) : ""}`,
-      submitLabel: approve ? "Approve transfer" : "Reject transfer",
-      danger: !approve,
-      async onSubmit(values) {
-        const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: button.dataset.decision, note: values.note } });
-        showToast(approve ? `${result.student} moved to ${result.program}.${result.categoryCleared ? ` Category ${result.categoryCleared} removed.` : ""}` : `Transfer for ${result.student} rejected.`);
-        await renderProgramTransferReview(main);
+      title: "Review transfer request",
+      fields: `<input type="hidden" name="decision" value="approved">
+        <div class="transfer-review">
+          <div class="transfer-review-student"><div class="transfer-review-avatar" aria-hidden="true">${escapeHtml((item.studentName || "?").trim().charAt(0).toUpperCase())}</div><div><strong>${escapeHtml(item.studentName)}</strong><span>${escapeHtml(item.username)}</span></div></div>
+          <div class="transfer-detail-grid">
+            ${detail("Section", escapeHtml(item.sectionName || "—"))}
+            ${detail("Request", transferMove(item.fromProgram, item.toProgram))}
+            ${detail("Enrolled", escapeHtml(displayDate(item.enrolledDate)))}
+            ${detail("Sent", escapeHtml(displayTimestamp(item.createdAt)))}
+            ${item.category ? detail("Category", escapeHtml(item.category)) : ""}
+          </div>
+          <div class="transfer-review-reason"><span>Reason</span><blockquote>${escapeHtml(item.reason)}</blockquote></div>
+          ${categoryWarning(item)}
+          <label class="field">Note to the student (optional)<textarea name="note" rows="2" maxlength="300" placeholder="Shown to the student with your decision"></textarea></label>
+        </div>`,
+      submitLabel: "Approve transfer",
+      onOpen(form) {
+        form.classList.add("transfer-review-modal");
+        const actions = form.querySelector(".modal-actions");
+        const reject = document.createElement("button");
+        reject.type = "button";
+        reject.className = "btn btn-danger";
+        reject.textContent = "Reject";
+        reject.addEventListener("click", () => {
+          form.querySelector("[name=decision]").value = "rejected";
+          form.requestSubmit();
+        });
+        actions.insertBefore(reject, actions.querySelector("button[type=submit]"));
+      },
+      async onSubmit(values, form) {
+        const reject = form.querySelector(".modal-actions .btn-danger");
+        if (reject) reject.disabled = true;
+        try {
+          const approve = values.decision === "approved";
+          const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: values.decision, note: values.note } });
+          showToast(approve ? `${result.student} moved to ${result.program}.${result.categoryCleared ? ` Category ${result.categoryCleared} removed.` : ""}` : `Transfer for ${result.student} rejected.`);
+          await renderProgramTransferReview(main);
+        } catch (failure) {
+          form.querySelector("[name=decision]").value = "approved";
+          if (reject) reject.disabled = false;
+          throw failure;
+        }
       }
     });
   }));

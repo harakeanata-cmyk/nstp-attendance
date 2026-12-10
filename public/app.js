@@ -1829,7 +1829,8 @@ function semesterReportDetails(semester) {
 }
 
 async function renderAttendance(main) {
-  if (state.user.role === "admin" && !isSaturday(state.sessionDate)) state.sessionDate = saturdayOnOrBefore(state.sessionDate);
+  // Every role picks Saturday session dates, the same way admins do.
+  if (!isSaturday(state.sessionDate)) state.sessionDate = saturdayOnOrBefore(state.sessionDate);
   const [students, semester] = await Promise.all([
     request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`),
     request(`/api/attendance/semester?${termQuery("", viewedSchoolYear())}`)
@@ -1934,7 +1935,7 @@ async function renderAttendance(main) {
       button.disabled = false;
     }
   }));
-  if (state.user.role === "admin") makeSaturdayOnly(document.getElementById("session-date"));
+  makeSaturdayOnly(document.getElementById("session-date"));
   document.getElementById("session-date").addEventListener("change", async (event) => {
     const chosen = event.currentTarget.value;
     if (!chosen) return;
@@ -3625,7 +3626,7 @@ async function renderPrograms(main) {
   }
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const sessionDay = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
-  const today = admin && !isSaturday(sessionDay) ? saturdayOnOrBefore(sessionDay) : sessionDay;
+  const today = !isSaturday(sessionDay) ? saturdayOnOrBefore(sessionDay) : sessionDay;
   main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`, "Programs")}
     <section class="panel"><div class="program-filters">
       <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
@@ -3707,7 +3708,7 @@ async function renderPrograms(main) {
       button.disabled = false;
     }
   };
-  if (admin) makeSaturdayOnly(document.getElementById("program-date"));
+  makeSaturdayOnly(document.getElementById("program-date"));
   main.querySelector(".program-sheet-all").addEventListener("click", (event) => downloadSheet(event.currentTarget));
   document.getElementById("program-search").addEventListener("input", draw);
   document.getElementById("program-filter").addEventListener("change", draw);

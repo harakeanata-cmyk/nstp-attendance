@@ -405,7 +405,7 @@ async function boot() {
     state.csrfToken = data.csrfToken;
     state.timeZone = data.timeZone;
     const requestedView = normalizePortalView(window.location.hash.slice(1));
-    const availableViews = portalNavigation().map(([view]) => view);
+    const availableViews = availablePortalViews();
     const defaultView = requestedView ? "overview" : "attendance";
     state.activeView = availableViews.includes(requestedView) ? requestedView : defaultView;
     window.history.replaceState(
@@ -713,7 +713,7 @@ function setupBackToTop() {
 
 async function renderPortal() {
   const nav = portalNavigation();
-  if (!nav.some(([view]) => view === state.activeView)) state.activeView = "overview";
+  if (!availablePortalViews().includes(state.activeView)) state.activeView = "overview";
   const navMarkup = navigationMarkup(nav);
   state.studentReportTrigger = null;
   applyTheme(savedTheme());
@@ -1965,9 +1965,16 @@ async function releaseCameraScanner() {
   state.scanner = null;
 }
 
+// Views a user can open: the menu items, plus the admin scanner, which opens from "Scan QR" on Attendance.
+function availablePortalViews() {
+  const views = portalNavigation().map(([view]) => view);
+  if (state.user?.role === "admin" && !views.includes("scanner")) views.push("scanner");
+  return views;
+}
+
 async function switchView(view, { updateHistory = true } = {}) {
   view = normalizePortalView(view);
-  if (!portalNavigation().some(([availableView]) => availableView === view)) view = "overview";
+  if (!availablePortalViews().includes(view)) view = "overview";
   if (view === state.activeView) {
     if (view === "submissions") await renderView();
     return;
@@ -1987,7 +1994,7 @@ async function switchView(view, { updateHistory = true } = {}) {
 window.addEventListener("popstate", () => {
   if (!state.user) return;
   const requestedView = normalizePortalView(window.location.hash.slice(1));
-  const availableViews = portalNavigation().map(([view]) => view);
+  const availableViews = availablePortalViews();
   const view = availableViews.includes(requestedView) ? requestedView : "overview";
   if (view !== requestedView) {
     window.history.replaceState(
@@ -2207,7 +2214,7 @@ async function renderScanner(main) {
     isStudentScanner ? "Facilitator-authorized scanner" : isFacilitatorScanner ? "Facilitator scanner" : "Admin scanner"
   )}
     <div class="scanner-grid">
-      <section class="panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div></div>
+      <section class="panel camera-panel" id="camera-panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div></div>
         <div class="scanner-box">
           <div id="qr-reader"></div>
           <div id="scan-target" class="scan-target" aria-hidden="true"></div>
@@ -2231,6 +2238,9 @@ async function renderScanner(main) {
   const result = document.getElementById("scan-result");
   const start = document.getElementById("start-camera");
   const stop = document.getElementById("stop-camera");
+  const cameraPanel = document.getElementById("camera-panel");
+  // Bring the camera, its buttons, and the scan result into the middle of the screen (no scrolling needed on phones).
+  requestAnimationFrame(() => centerInViewport(cameraPanel));
   let busy = false;
   let lastScannedStudentId = null;
   let lastScannedToken = "";
@@ -2362,11 +2372,13 @@ async function renderScanner(main) {
       stop.disabled = false;
       result.className = "scan-result";
       result.textContent = "Camera is ready. Hold a student QR code or barcode in view.";
+      requestAnimationFrame(() => centerInViewport(cameraPanel, { always: true }));
     } catch (error) {
       start.disabled = false;
       start.textContent = "Start camera";
       result.className = "scan-result bad";
       result.textContent = cameraErrorText(error);
+      requestAnimationFrame(() => centerInViewport(cameraPanel));
     }
   });
   stop.addEventListener("click", async () => {
@@ -2382,6 +2394,31 @@ async function renderScanner(main) {
       result.textContent = `Unable to stop camera: ${errorText(error)}`;
     }
   });
+}
+
+// Scrolls so an element sits in the middle of the visible area, between the sticky top bar and the phone bottom bar.
+// Without `always`, it only scrolls when part of the element is hidden.
+function centerInViewport(element, { always = false } = {}) {
+  if (!element || !element.isConnected) return;
+  const topbar = document.querySelector(".topbar");
+  const bottomNav = document.querySelector(".bottom-nav");
+  const visibleHeight = (node) => {
+    if (!node) return 0;
+    const style = getComputedStyle(node);
+    if (style.display === "none" || !["sticky", "fixed"].includes(style.position)) return 0;
+    return node.getBoundingClientRect().height;
+  };
+  const top = visibleHeight(topbar);
+  const bottom = visibleHeight(bottomNav);
+  const available = window.innerHeight - top - bottom;
+  const rect = element.getBoundingClientRect();
+  const hidden = rect.top < top || rect.bottom > window.innerHeight - bottom;
+  if (!hidden && !always) return;
+  const offset = rect.height < available ? (available - rect.height) / 2 : 8;
+  const target = Math.max(0, window.scrollY + rect.top - top - offset);
+  if (Math.abs(target - window.scrollY) < 4) return;
+  const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
 
 async function renderScannerPermissions(main) {

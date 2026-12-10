@@ -1015,3 +1015,11 @@ body.modal-open { overflow: hidden; }
 .school-id-locked-value svg { width: 15px; height: 15px; flex: none; color: var(--muted); }
 .school-id-locked { gap: 6px; }
 .school-id-locked-note { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+
+/* Scanner on phones: the camera is sized to the screen so the camera, its buttons, and the scan result fit together. */
+@media (max-width: 760px) {
+  .camera-panel .panel-head { margin-bottom: 10px; }
+  .camera-panel .scanner-box, .camera-panel #qr-reader { min-height: min(300px, 38vh); min-height: min(300px, 38dvh); }
+  .camera-panel #qr-reader video { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); }
+  .camera-panel .scan-result { margin-top: 10px; }
+}

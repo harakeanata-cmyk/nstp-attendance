@@ -123,6 +123,11 @@ const schema = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS one_pending_program_transfer
     ON program_transfer_requests(user_id) WHERE status = 'pending';
+  CREATE TABLE IF NOT EXISTS program_transfer_files (
+    transfer_id INTEGER NOT NULL REFERENCES program_transfer_requests(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (transfer_id, file_id)
+  );
   CREATE TABLE IF NOT EXISTS assignments (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
@@ -238,7 +243,7 @@ const postgresTables = [
   "sections", "users", "attendance", "attendance_void_requests", "session_schedules", "session_calendar", "assignments",
   "submissions", "stored_files", "assignment_files", "submission_history", "submission_files",
   "excuse_requests", "excuse_files", "account_setup_tokens", "sessions", "scanner_permissions",
-  "audit_log", "archive_exports", "mobile_scan_events", "program_transfer_requests"
+  "audit_log", "archive_exports", "mobile_scan_events", "program_transfer_requests", "program_transfer_files"
 ];
 const postgresSchema = `
   CREATE TABLE IF NOT EXISTS sections (
@@ -359,6 +364,11 @@ const postgresSchema = `
     size_bytes INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     content BYTEA
+  );
+  CREATE TABLE IF NOT EXISTS program_transfer_files (
+    transfer_id INTEGER NOT NULL REFERENCES program_transfer_requests(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
+    PRIMARY KEY (transfer_id, file_id)
   );
   CREATE TABLE IF NOT EXISTS assignment_files (
     assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
@@ -3054,6 +3064,19 @@ function programTransferRow(row) {
   };
 }
 
+// Supporting files attached to each transfer request (PDF, JPG, or PNG).
+async function withTransferFiles(rows) {
+  return Promise.all(rows.map(async (row) => ({
+    ...row,
+    files: await getFileLinks(`
+      SELECT stored_files.id, stored_files.original_name, stored_files.size_bytes
+      FROM program_transfer_files JOIN stored_files ON stored_files.id = program_transfer_files.file_id
+      WHERE program_transfer_files.transfer_id = ?
+      ORDER BY stored_files.id
+    `, row.id)
+  })));
+}
+
 app.get("/api/program-transfers", requireAuth, async (req, res) => {
   if (req.user.role === "student") {
     const student = await db.prepare("SELECT id, program, category, created_at FROM users WHERE id = ?").get(req.user.id);
@@ -3065,7 +3088,7 @@ app.get("/api/program-transfers", requireAuth, async (req, res) => {
       category: student.category || "",
       windowDays: programTransferWindowDays,
       ...programTransferWindow(student),
-      requests: requests.map(programTransferRow)
+      requests: await withTransferFiles(requests.map(programTransferRow))
     });
   }
   if (req.user.role !== "admin") return res.status(403).json({ error: "Only an admin can review program transfer requests." });
@@ -3077,10 +3100,10 @@ app.get("/api/program-transfers", requireAuth, async (req, res) => {
     LEFT JOIN sections ON sections.id = users.section_id
     ORDER BY CASE requests.status WHEN 'pending' THEN 0 ELSE 1 END, requests.created_at DESC, requests.id DESC
   `).all();
-  res.json({ requests: requests.map(programTransferRow) });
+  res.json({ requests: await withTransferFiles(requests.map(programTransferRow)) });
 });
 
-app.post("/api/program-transfers", requireAuth, async (req, res) => {
+app.post("/api/program-transfers", requireAuth, upload.array("files", 3), async (req, res) => {
   if (req.user.role !== "student") return res.status(403).json({ error: "Only students can request a program transfer." });
   const student = await db.prepare("SELECT id, full_name, program, category, created_at FROM users WHERE id = ?").get(req.user.id);
   const window = programTransferWindow(student);
@@ -3097,13 +3120,19 @@ app.post("/api/program-transfers", requireAuth, async (req, res) => {
   if (await db.prepare("SELECT id FROM program_transfer_requests WHERE user_id = ? AND status = 'pending'").get(student.id)) {
     return res.status(409).json({ error: "You already have a pending transfer request. Cancel it first to make a new one." });
   }
+  if (!uploadedFilesAreValid(req.files)) {
+    return res.status(400).json({ error: "One or more attachments do not match their file type." });
+  }
   try {
     const result = await db.prepare(`
       INSERT INTO program_transfer_requests (user_id, from_program, to_program, reason, status, created_at)
       VALUES (?, ?, ?, ?, 'pending', ?) RETURNING id
     `).run(student.id, fromProgram, toProgram, reason, databaseTimestamp());
-    req.audit = { details: `${student.full_name}: ${fromProgram} → ${toProgram}` };
-    res.status(201).json({ ok: true, id: Number(result.lastInsertRowid), fromProgram, toProgram });
+    const transferId = Number(result.lastInsertRowid);
+    const fileIds = await saveUploadedFiles(req.files, student.id);
+    await linkUploadedFiles("INSERT INTO program_transfer_files (transfer_id, file_id) VALUES (?, ?)", transferId, fileIds);
+    req.audit = { details: `${student.full_name}: ${fromProgram} → ${toProgram}${fileIds.length ? ` (${fileIds.length} attachment${fileIds.length === 1 ? "" : "s"})` : ""}` };
+    res.status(201).json({ ok: true, id: transferId, fromProgram, toProgram, files: fileIds.length });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "You already have a pending transfer request." });
     throw error;
@@ -3884,6 +3913,13 @@ app.get("/api/files/:id", requireAuth, async (req, res) => {
     JOIN users ON users.id = excuse_requests.user_id
     WHERE excuse_files.file_id = ?
   `).get(fileId);
+  const transferOwner = await db.prepare(`
+    SELECT program_transfer_requests.user_id AS id FROM program_transfer_files
+    JOIN program_transfer_requests ON program_transfer_requests.id = program_transfer_files.transfer_id
+    WHERE program_transfer_files.file_id = ?
+  `).get(fileId);
+  // Transfer request files: the student who sent them and admins (who review transfers).
+  const canAccessTransfer = transferOwner && (req.user.role === "admin" || (req.user.role === "student" && req.user.id === transferOwner.id));
   const canAccessSubmission = submissionOwner && (
     req.user.role === "admin" ||
     (req.user.role === "facilitator" && req.user.sectionId === submissionOwner.section_id) ||
@@ -3899,7 +3935,7 @@ app.get("/api/files/:id", requireAuth, async (req, res) => {
     assignmentFile.section_id === null ||
     assignmentFile.section_id === req.user.sectionId
   );
-  if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse) {
+  if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse && !canAccessTransfer) {
     return res.status(403).json({ error: "You cannot access this attachment." });
   }
   if (file.content) {

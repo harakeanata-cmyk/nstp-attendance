@@ -965,6 +965,11 @@ a[href], button:not(:disabled), select:not(:disabled), summary, [role="button"],
 .transfer-review-reason { display: grid; gap: 6px; }
 .transfer-review-reason > span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .transfer-review-reason blockquote { max-height: 260px; margin: 0; padding: 14px 16px; overflow-y: auto; border-left: 3px solid var(--green); border-radius: 0 10px 10px 0; color: var(--ink); background: color-mix(in srgb, var(--green) 6%, var(--paper)); font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transfer-review-files { display: grid; gap: 6px; }
+.transfer-review-files > span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.transfer-review-files p { margin: 0; }
+.transfer-file-count { margin-top: 4px; font-size: 12px; }
+.transfer-pending .attachment-list, td.transfer-reason .attachment-list { margin-top: 8px; }
 .transfer-review-modal .modal-actions { gap: 8px; }
 @media (max-width: 540px) {
   .transfer-detail-grid { grid-template-columns: 1fr; }

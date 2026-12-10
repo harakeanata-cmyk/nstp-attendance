@@ -3639,10 +3639,11 @@ async function renderStudentProgramTransfer(main) {
       </div>
       <p id="transfer-category-note" class="transfer-category-note hidden" role="status"></p>
       <label class="field">Reason<textarea name="reason" id="transfer-reason" rows="3" minlength="5" maxlength="500" required placeholder="Why do you want to move to this program?"></textarea><span class="field-hint"><span id="transfer-reason-count">0</span>/500</span></label>
+      <label class="field">Supporting files (optional)<input name="files" id="transfer-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple><span class="field-hint">PDF, JPG, or PNG · up to 3 files, about 4 MB in total. For example a medical certificate or a parent's letter.</span></label>
       <div id="transfer-error" class="form-error" role="alert"></div>
       <div class="transfer-actions"><button class="btn btn-primary" type="submit">${icons.transfer}<span>Send transfer request</span></button></div>
     </form>`;
-  const pendingCard = pending ? `<div class="transfer-pending"><div><strong>Request waiting for review</strong><span>${transferMove(pending.fromProgram, pending.toProgram)} · sent ${escapeHtml(displayTimestamp(pending.createdAt))}</span><p>${escapeHtml(pending.reason)}</p></div><button class="btn btn-secondary btn-small" type="button" data-cancel-transfer="${pending.id}">Cancel request</button></div>` : "";
+  const pendingCard = pending ? `<div class="transfer-pending"><div><strong>Request waiting for review</strong><span>${transferMove(pending.fromProgram, pending.toProgram)} · sent ${escapeHtml(displayTimestamp(pending.createdAt))}</span><p>${escapeHtml(pending.reason)}</p>${attachmentLinks(pending.files)}</div><button class="btn btn-secondary btn-small" type="button" data-cancel-transfer="${pending.id}">Cancel request</button></div>` : "";
   main.innerHTML = `${heading("Program transfer", "Ask to move to another NSTP program during your first two weeks after enrollment.", "Requests")}
     <section class="panel"><div class="panel-head"><div><h2>Your program</h2><p>${escapeHtml(data.program)} · ${escapeHtml(programFullNames[data.program] || "")}${data.category ? ` · Category: ${escapeHtml(data.category)}` : ""}</p></div></div>
       ${windowNote}
@@ -3653,7 +3654,7 @@ async function renderStudentProgramTransfer(main) {
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Your requests</h2><p>${data.requests.length ? `${data.requests.length} request${data.requests.length === 1 ? "" : "s"}` : "No transfer requests yet."}</p></div></div>
       ${data.requests.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Reason</th><th>Sent</th><th>Status</th><th>Review</th></tr></thead><tbody>${data.requests.map((item) => `<tr>
-        <td>${transferMove(item.fromProgram, item.toProgram)}</td><td class="transfer-reason">${escapeHtml(item.reason)}</td><td>${escapeHtml(displayTimestamp(item.createdAt))}</td><td>${transferStatusBadge(item.status)}</td>
+        <td>${transferMove(item.fromProgram, item.toProgram)}</td><td class="transfer-reason">${escapeHtml(item.reason)}${attachmentLinks(item.files)}</td><td>${escapeHtml(displayTimestamp(item.createdAt))}</td><td>${transferStatusBadge(item.status)}</td>
         <td>${item.status === "approved" || item.status === "rejected" ? `${escapeHtml(item.reviewedByName || "—")}${item.reviewNote ? `<div class="subtle">${escapeHtml(item.reviewNote)}</div>` : ""}` : "—"}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">Requests you send will appear here with their status.</div>`}
     </section>`;
@@ -3671,10 +3672,16 @@ async function renderStudentProgramTransfer(main) {
     document.getElementById("transfer-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const button = event.currentTarget.querySelector("button[type=submit]");
-      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const body = new FormData(event.currentTarget);
+      const values = Object.fromEntries(body);
+      const files = document.getElementById("transfer-files").files;
+      const errorBox = document.getElementById("transfer-error");
+      if (files.length > 3) { errorBox.textContent = "Attach up to 3 files."; return; }
+      if ([...files].reduce((total, file) => total + file.size, 0) > 4 * 1024 * 1024) { errorBox.textContent = "The attachments are too large. Keep them under about 4 MB in total."; return; }
+      errorBox.textContent = "";
       button.disabled = true;
       try {
-        await request("/api/program-transfers", { method: "POST", body: values });
+        await request("/api/program-transfers", { method: "POST", body });
         showToast(`Transfer request sent: ${data.program} → ${values.toProgram}.`);
         await renderStudentProgramTransfer(main);
       } catch (error) {
@@ -3713,7 +3720,7 @@ async function renderProgramTransferReview(main) {
         <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
         <td>${escapeHtml(item.sectionName || "—")}</td>
         <td>${transferMove(item.fromProgram, item.toProgram)}</td>
-        <td><button type="button" class="transfer-reason-preview" data-review-transfer="${item.id}" title="Read the full reason">${escapeHtml(item.reason)}</button></td>
+        <td><button type="button" class="transfer-reason-preview" data-review-transfer="${item.id}" title="Read the full reason">${escapeHtml(item.reason)}</button>${item.files?.length ? `<div class="subtle transfer-file-count">${item.files.length} attachment${item.files.length === 1 ? "" : "s"}</div>` : ""}</td>
         <td>${escapeHtml(displayTimestamp(item.createdAt))}</td>
         <td><button class="btn btn-primary btn-small" type="button" data-review-transfer="${item.id}">Review</button></td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">No transfer requests are waiting for review.</div>`}
@@ -3746,6 +3753,7 @@ async function renderProgramTransferReview(main) {
             ${item.category ? detail("Category", escapeHtml(item.category)) : ""}
           </div>
           <div class="transfer-review-reason"><span>Reason</span><blockquote>${escapeHtml(item.reason)}</blockquote></div>
+          <div class="transfer-review-files"><span>Supporting files</span>${item.files?.length ? attachmentLinks(item.files) : `<p class="subtle">No files attached.</p>`}</div>
           ${categoryWarning(item)}
           <label class="field">Note to the student (optional)<textarea name="note" rows="2" maxlength="300" placeholder="Shown to the student with your decision"></textarea></label>
         </div>`,

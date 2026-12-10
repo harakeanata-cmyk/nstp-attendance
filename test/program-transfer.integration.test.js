@@ -48,13 +48,17 @@ function client(baseUrl) {
   let cookie = "";
   let csrf = "";
   return async (method, url, body) => {
+    const multipart = body instanceof FormData;
     const response = await fetch(baseUrl + url, {
       method,
-      headers: { "content-type": "application/json", cookie, ...(csrf ? { "x-csrf-token": csrf } : {}) },
-      body: body ? JSON.stringify(body) : undefined
+      headers: { ...(multipart ? {} : { "content-type": "application/json" }), cookie, ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      body: multipart ? body : body ? JSON.stringify(body) : undefined
     });
     const setCookie = response.headers.get("set-cookie");
     if (setCookie) cookie = setCookie.split(";")[0];
+    if (!(response.headers.get("content-type") || "").includes("json")) {
+      return { status: response.status, data: null, bytes: Buffer.from(await response.arrayBuffer()) };
+    }
     const data = await response.json().catch(() => null);
     if (data?.csrfToken) csrf = data.csrfToken;
     return { status: response.status, data };
@@ -110,9 +114,31 @@ test("students can request a program transfer only within two weeks of enrollmen
     assert.equal(after.program, "LTS");
     assert.equal(after.category, "");
 
-    // A request sent in time can still be reviewed after the window closes.
-    const late = await student("POST", "/api/program-transfers", { toProgram: "ROTC", reason: "Sent on the last day." });
+    // A request sent in time can still be reviewed after the window closes. This one carries a supporting file.
+    const fake = new FormData();
+    fake.append("toProgram", "ROTC");
+    fake.append("reason", "Wrong file type.");
+    fake.append("files", new Blob(["not a pdf"], { type: "application/pdf" }), "fake.pdf");
+    assert.equal((await student("POST", "/api/program-transfers", fake)).status, 400);
+
+    const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+    const form = new FormData();
+    form.append("toProgram", "ROTC");
+    form.append("reason", "Sent on the last day.");
+    form.append("files", new Blob([pdf], { type: "application/pdf" }), "medical-certificate.pdf");
+    const late = await student("POST", "/api/program-transfers", form);
     assert.equal(late.status, 201);
+    assert.equal(late.data.files, 1);
+
+    const mine = (await student("GET", "/api/program-transfers")).data.requests.find((item) => item.id === late.data.id);
+    assert.equal(mine.files.length, 1);
+    assert.equal(mine.files[0].name, "medical-certificate.pdf");
+    const reviewList = (await admin("GET", "/api/program-transfers")).data.requests.find((item) => item.id === late.data.id);
+    assert.equal(reviewList.files.length, 1);
+    const fileUrl = mine.files[0].url;
+    assert.deepEqual((await student("GET", fileUrl)).bytes, pdf);
+    assert.equal((await admin("GET", fileUrl)).status, 200);
+    assert.equal((await facilitator("GET", fileUrl)).status, 403);
     await app.stop();
 
     app = await startApp(dataDir, "2026-12-25T03:00:00Z");

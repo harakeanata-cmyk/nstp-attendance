@@ -120,7 +120,10 @@ const iconPaths = {
   moon: `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`,
   download: `<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`,
   upload: `<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/>`,
-  logout: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`
+  logout: `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`,
+  more: `<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>`,
+  close: `<path d="M18 6 6 18M6 6l12 12"/>`,
+  arrowUp: `<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>`
 };
 
 // NSTP programs and the student categories under them (the server applies the same rules).
@@ -185,7 +188,10 @@ const icons = {
   moon: svgIcon(iconPaths.moon),
   download: svgIcon(iconPaths.download),
   upload: svgIcon(iconPaths.upload),
-  logout: svgIcon(iconPaths.logout)
+  logout: svgIcon(iconPaths.logout),
+  more: svgIcon(iconPaths.more),
+  close: svgIcon(iconPaths.close),
+  arrowUp: svgIcon(iconPaths.arrowUp)
 };
 
 function escapeHtml(value) {
@@ -596,9 +602,112 @@ function portalNavigation() {
   ];
 }
 
+// The menu is shown in groups so related modules sit together. Only the layout changes: every module is the
+// same view it always was, opened the same way.
+const navigationGroups = [
+  ["Daily", ["overview", "attendance", "scanner", "schedule"]],
+  ["People", ["roster", "sections", "programs", "permissions"]],
+  ["Coursework", ["submissions"]],
+  ["Records", ["audit"]]
+];
+
+function groupedNavigation(nav) {
+  const grouped = navigationGroups
+    .map(([label, views]) => [label, views.map((view) => nav.find(([key]) => key === view)).filter(Boolean)])
+    .filter(([, items]) => items.length);
+  const placed = new Set(grouped.flatMap(([, items]) => items.map(([key]) => key)));
+  const rest = nav.filter(([key]) => !placed.has(key));
+  return rest.length ? [...grouped, ["More", rest]] : grouped;
+}
+
+// Phones get a bottom bar with the most used modules; the rest open from "More".
+function bottomNavigation(nav) {
+  if (nav.length <= 5) return { primary: nav, more: [] };
+  const preferred = ["overview", "attendance", "scanner", "roster", "submissions"];
+  const primary = preferred.map((view) => nav.find(([key]) => key === view)).filter(Boolean).slice(0, 4);
+  return { primary, more: nav.filter((item) => !primary.includes(item)) };
+}
+
+function navigationMarkup(nav) {
+  const item = ([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`;
+  const top = groupedNavigation(nav)
+    .map(([label, items]) => `<div class="nav-group" role="group" aria-label="${escapeHtml(label)}">${items.map(item).join("")}</div>`)
+    .join(`<span class="nav-divider" aria-hidden="true"></span>`);
+  const { primary, more } = bottomNavigation(nav);
+  const moreActive = more.some(([key]) => key === state.activeView);
+  const bottomItem = ([key, label]) => `<button type="button" class="bottom-nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="bottom-nav-icon" aria-hidden="true">${icons[key]}</span><span class="bottom-nav-label">${escapeHtml(shortNavLabel(key, label))}</span></button>`;
+  return {
+    top: `<nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace"><div class="topnav-track">${top}</div></nav>`,
+    bottom: `<nav class="bottom-nav" aria-label="Quick navigation">${primary.map(bottomItem).join("")}${more.length ? `<button type="button" class="bottom-nav-item ${moreActive ? "active" : ""}" data-more-open aria-haspopup="dialog" aria-expanded="false"><span class="bottom-nav-icon" aria-hidden="true">${icons.more}</span><span class="bottom-nav-label">${moreActive ? escapeHtml(shortNavLabel(state.activeView, (more.find(([key]) => key === state.activeView) || [])[1] || "More")) : "More"}</span></button>` : ""}</nav>
+      ${more.length ? `<div class="more-sheet" data-more-sheet hidden><div class="more-sheet-backdrop" data-more-close></div><div class="more-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title"><div class="more-sheet-handle" aria-hidden="true"></div><div class="more-sheet-head"><h2 id="more-sheet-title">All modules</h2><button type="button" class="more-sheet-close" data-more-close aria-label="Close">${icons.close}</button></div>
+        ${groupedNavigation(nav).map(([label, items]) => `<div class="more-sheet-group"><div class="more-sheet-label">${escapeHtml(label)}</div>${items.map(([key, text]) => `<button type="button" class="more-sheet-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="more-sheet-icon" aria-hidden="true">${icons[key]}</span><span>${escapeHtml(text)}</span>${key === state.activeView ? `<span class="more-sheet-current">Current</span>` : ""}</button>`).join("")}</div>`).join("")}
+      </div></div>` : ""}`
+  };
+}
+
+function shortNavLabel(key, label) {
+  return { roster: state.user.role === "admin" ? "Users" : "Section", scanner: "Scanner", submissions: "Assignments", schedule: "Sessions", programs: "Programs", permissions: "Access", audit: "Audit" }[key] || label;
+}
+
+function bindNavigationExtras() {
+  // Keep the open module visible when the tab row scrolls sideways, and fade the edges that hide more tabs.
+  const nav = document.querySelector(".topnav");
+  const track = nav?.querySelector(".topnav-track");
+  if (nav && track) {
+    const active = track.querySelector(".nav-item.active");
+    if (active && track.scrollWidth > track.clientWidth) {
+      track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
+    }
+    const fade = () => {
+      nav.classList.toggle("fade-start", track.scrollLeft > 4);
+      nav.classList.toggle("fade-end", track.scrollLeft + track.clientWidth < track.scrollWidth - 4);
+    };
+    track.addEventListener("scroll", fade, { passive: true });
+    window.addEventListener("resize", fade, { passive: true });
+    fade();
+  }
+  const sheet = document.querySelector("[data-more-sheet]");
+  const opener = document.querySelector("[data-more-open]");
+  if (sheet && opener) {
+    const close = () => {
+      if (sheet.hidden) return;
+      sheet.classList.remove("open");
+      opener.setAttribute("aria-expanded", "false");
+      setTimeout(() => { sheet.hidden = true; }, 200);
+      document.removeEventListener("keydown", onKey);
+      opener.focus();
+    };
+    const onKey = (event) => { if (event.key === "Escape") close(); };
+    opener.addEventListener("click", () => {
+      sheet.hidden = false;
+      requestAnimationFrame(() => sheet.classList.add("open"));
+      opener.setAttribute("aria-expanded", "true");
+      document.addEventListener("keydown", onKey);
+      sheet.querySelector(".more-sheet-item.active, .more-sheet-item")?.focus({ preventScroll: true });
+    });
+    sheet.querySelectorAll("[data-more-close]").forEach((button) => button.addEventListener("click", close));
+  }
+}
+
+// A small "back to top" button for long pages.
+function setupBackToTop() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "back-to-top";
+  button.setAttribute("aria-label", "Back to top");
+  button.title = "Back to top";
+  button.innerHTML = icons.arrowUp;
+  button.addEventListener("click", () => window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  document.body.appendChild(button);
+  const update = () => button.classList.toggle("visible", Boolean(state.user) && window.scrollY > 700);
+  window.addEventListener("scroll", update, { passive: true });
+  update();
+}
+
 async function renderPortal() {
   const nav = portalNavigation();
   if (!nav.some(([view]) => view === state.activeView)) state.activeView = "overview";
+  const navMarkup = navigationMarkup(nav);
   state.studentReportTrigger = null;
   applyTheme(savedTheme());
   appRoot.innerHTML = `
@@ -607,14 +716,16 @@ async function renderPortal() {
       <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
       <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
-      <nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace">${nav.map(([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`).join("")}</nav>
+      ${navMarkup.top}
     </header>
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
     <div class="layout">
       ${schoolYearBarMarkup()}
       <div class="main-stage is-loading"><section id="main-content" class="main-content"></section>${viewSkeletonMarkup()}</div>
     </div>
-    <div id="student-report-modal-root"></div>`;
+    <div id="student-report-modal-root"></div>
+    ${navMarkup.bottom}`;
+  bindNavigationExtras();
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       switchView(button.dataset.view).catch((error) => {
@@ -4346,4 +4457,5 @@ new MutationObserver(() => {
   });
 }).observe(document.body, { childList: true, subtree: true });
 
+setupBackToTop();
 boot();

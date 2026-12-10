@@ -909,3 +909,10 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
 @media (prefers-reduced-motion: reduce) {
   .more-sheet-panel, .more-sheet-backdrop, .back-to-top, .topnav-track { transition: none; scroll-behavior: auto; }
 }
+
+/* The typing cursor (I-beam pointer and blinking caret) only appears where something can be typed. Text can
+   still be selected and copied. */
+body { cursor: default; caret-color: transparent; }
+:read-write { cursor: text; caret-color: auto; }
+input:disabled, textarea:disabled { cursor: not-allowed; }
+a[href], button:not(:disabled), select:not(:disabled), summary, [role="button"], [data-view], input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled), input[type="file"]:not(:disabled) { cursor: pointer; }

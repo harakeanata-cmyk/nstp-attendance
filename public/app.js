@@ -2511,7 +2511,7 @@ async function renderRoster(main) {
     ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
     <td>${escapeHtml(user.section_name || "—")}</td>
     <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>${user.category ? ` <span class="category-tag">${escapeHtml(user.category)}</span>` : ""}` : "—"}</td>
-    ${canViewCodes ? `<td>${user.role === "student" ? `<span class="school-id">${escapeHtml(user.student_number || "Not set")}</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}" data-current-number="${escapeHtml(user.student_number || "")}">${user.student_number ? "Edit" : "Add"}</button>` : "—"}</td>` : ""}
+    ${canViewCodes ? `<td>${user.role === "student" ? `${user.student_number ? `<span class="school-id is-locked" title="Saved school ID numbers cannot be edited or removed">${icons.lock}${escapeHtml(user.student_number)}</span>` : `<span class="school-id">Not set</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}">Add</button>`}` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-student-report="${user.id}">View report</button>` : "—"}</td>
@@ -2549,7 +2549,7 @@ async function renderRoster(main) {
       <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}</div>
     </div>
       ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
-    </section><div id="qr-modal-root"></div>`;
+    </section>`;
   const role = document.getElementById("account-role");
   if (role) {
     const sectionField = document.getElementById("account-section-field");
@@ -2645,8 +2645,8 @@ async function renderRoster(main) {
   document.getElementById("import-students")?.addEventListener("click", () => openStudentImport(sections, () => renderRoster(main)));
   document.querySelectorAll("[data-student-number]").forEach((button) => button.addEventListener("click", async () => {
     const value = window.prompt(`School ID number for ${button.dataset.studentName}.
-This is the number under the barcode on the school ID card. Leave it empty to remove it.`, button.dataset.currentNumber);
-    if (value === null) return;
+This is the number under the barcode on the school ID card. Check it carefully: once saved it cannot be edited or removed.`, "");
+    if (value === null || !value.trim()) return;
     button.disabled = true;
     try {
       await request(`/api/users/${encodeURIComponent(button.dataset.studentNumber)}/student-number`, { method: "PATCH", body: { studentNumber: value } });
@@ -2660,10 +2660,20 @@ This is the number under the barcode on the school ID card. Leave it empty to re
     const userId = button.dataset.codeUser;
     const name = button.dataset.codeName;
     const studentNumber = button.dataset.codeUsername;
-    document.getElementById("qr-modal-root").innerHTML = `<div class="modal-backdrop" id="code-backdrop"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Email / username: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">${icons.download}<span>Download QR</span></a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">${icons.download}<span>Download barcode</span></a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
-    document.getElementById("close-codes").addEventListener("click", () => document.getElementById("qr-modal-root").innerHTML = "");
+    // The codes window is attached to the page body so it is always centred on the screen, whatever the scroll position.
+    document.querySelector(".code-modal-root")?.remove();
+    const root = document.createElement("div");
+    root.className = "code-modal-root";
+    document.body.appendChild(root);
+    const closeCodes = () => { root.remove(); document.body.classList.remove("modal-open"); document.removeEventListener("keydown", onKey); };
+    const onKey = (event) => { if (event.key === "Escape") closeCodes(); };
+    document.addEventListener("keydown", onKey);
+    document.body.classList.add("modal-open");
+    root.innerHTML = `<div class="modal-backdrop code-backdrop" id="code-backdrop" role="dialog" aria-modal="true"><div class="modal code-modal"><h2>${escapeHtml(name)}</h2><p class="subtle">Email / username: ${escapeHtml(studentNumber)} · Personal attendance codes</p><div class="code-grid"><div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(userId)}" alt="Attendance QR code for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(userId)}" download="nstp-qr-${encodeURIComponent(userId)}.png">${icons.download}<span>Download QR</span></a></div><div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(userId)}" alt="Attendance Code 128 barcode for ${escapeHtml(name)}"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(userId)}" download="nstp-barcode-${encodeURIComponent(userId)}.png">${icons.download}<span>Download barcode</span></a></div></div><div class="modal-actions"><button class="btn btn-secondary" id="close-codes">Close</button></div></div></div>`;
+    document.getElementById("close-codes").addEventListener("click", closeCodes);
+    document.getElementById("close-codes").focus();
     document.getElementById("code-backdrop").addEventListener("click", (event) => {
-      if (event.target.id === "code-backdrop") document.getElementById("qr-modal-root").innerHTML = "";
+      if (event.target.id === "code-backdrop") closeCodes();
     });
   }));
 }
@@ -3978,7 +3988,9 @@ function userFormFields(user, sections) {
     </div>
     <div class="field-row">
       <label class="field" data-edit-section>Section<select name="sectionId">${sectionOptions}</select></label>
-      <label class="field" data-edit-student-only>School ID number (optional)<input name="studentNumber" maxlength="30" value="${escapeHtml(user.student_number || "")}"></label>
+      ${user.student_number
+        ? `<div class="field school-id-locked" data-edit-student-only><span>School ID number</span><div class="school-id-locked-value" title="Saved ID numbers are protected and cannot be edited or removed.">${icons.lock}<strong>${escapeHtml(user.student_number)}</strong><span class="school-id-locked-note">Locked</span></div></div>`
+        : `<label class="field" data-edit-student-only>School ID number (optional)<input name="studentNumber" maxlength="30" value=""><span class="field-hint">Once saved, the ID number cannot be edited or removed.</span></label>`}
     </div>
     <div class="field-row" data-edit-student-only>
       <label class="field">Course (optional)<input name="course" maxlength="30" placeholder="e.g. BSN" value="${escapeHtml(user.course || "")}"></label>

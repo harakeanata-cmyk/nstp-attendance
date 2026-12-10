@@ -976,3 +976,42 @@ a[href], button:not(:disabled), select:not(:disabled), summary, [role="button"],
   .transfer-review-modal .modal-actions { flex-wrap: wrap; }
   .transfer-review-modal .modal-actions .btn { flex: 1 1 auto; }
 }
+
+/* Personal codes window (QR code and barcode): always centred and sized to fit the screen, so nothing needs swiping. */
+body.modal-open { overflow: hidden; }
+.code-backdrop { display: flex; overflow-y: auto; overscroll-behavior: contain; }
+.code-backdrop .code-modal { max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px); margin: auto; overflow-y: auto; overscroll-behavior: contain; }
+.code-modal .code-grid { margin: 14px 0; }
+.code-modal .code-card { justify-content: flex-start; gap: 8px; padding: 12px; }
+.code-modal .code-card img { width: min(100%, 240px, 30vh); width: min(100%, 240px, 30dvh); aspect-ratio: 1; margin: 0 auto; }
+.code-modal .code-card img.barcode-image { width: min(100%, 320px); height: min(110px, 14vh); height: min(110px, 14dvh); min-height: 64px; aspect-ratio: auto; object-fit: contain; }
+.code-modal .modal-actions { margin-top: 0; }
+@media (max-width: 760px) {
+  .code-backdrop { padding: 10px; }
+  .code-backdrop .code-modal { max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); padding: 16px; }
+  .code-modal h2 { font-size: 16px; }
+  .code-modal .subtle { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+  .code-modal .code-grid { gap: 8px; margin: 12px 0; }
+  .code-modal .code-card { padding: 10px; gap: 6px; }
+  .code-modal .code-card img { width: min(100%, 220px, 27vh); width: min(100%, 220px, 27dvh); }
+  .code-modal .code-card img.barcode-image { width: min(100%, 320px); height: min(96px, 13vh); height: min(96px, 13dvh); }
+}
+/* Phones turned sideways: QR code and barcode side by side. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .code-backdrop { padding: 8px; }
+  .code-backdrop .code-modal { width: min(100%, 720px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 12px 16px; }
+  .code-modal .subtle { margin: 0; font-size: 12px; }
+  .code-modal .code-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 8px 0; }
+  .code-modal .code-card { padding: 8px; gap: 6px; }
+  .code-modal .code-card img { width: min(100%, 200px, 42vh); width: min(100%, 200px, 42dvh); }
+  .code-modal .code-card img.barcode-image { width: 100%; height: min(110px, 30vh); height: min(110px, 30dvh); }
+}
+
+/* Saved school ID numbers are protected: shown with a lock, with no Edit button. */
+.school-id.is-locked { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.school-id.is-locked svg { width: 13px; height: 13px; flex: none; color: var(--muted); }
+.school-id-locked > span:first-child { font-size: 13px; font-weight: 600; }
+.school-id-locked-value { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 8px; color: var(--ink); background: var(--surface-soft); }
+.school-id-locked-value svg { width: 15px; height: 15px; flex: none; color: var(--muted); }
+.school-id-locked { gap: 6px; }
+.school-id-locked-note { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }

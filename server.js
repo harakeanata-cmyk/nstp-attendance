@@ -1525,6 +1525,8 @@ app.post("/api/users", requireAuth, async (req, res) => {
 
 // The number printed under the barcode on the student's school ID card, so the card can be scanned.
 const studentNumberRule = "School ID numbers can use letters, digits, and hyphens (up to 30 characters).";
+// A school ID number is a protected record: once saved it cannot be edited or removed.
+const studentNumberLocked = "A school ID number cannot be edited or removed once it is saved.";
 function normalizeStudentNumber(value) {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") return false;
@@ -1537,13 +1539,15 @@ app.patch("/api/users/:id/student-number", requireAuth, async (req, res) => {
   if (!["admin", "facilitator"].includes(req.user.role)) {
     return res.status(403).json({ error: "Only admins and facilitators can set school ID numbers." });
   }
-  const student = await db.prepare("SELECT id, section_id FROM users WHERE id = ? AND role = 'student'").get(Number(req.params.id));
+  const student = await db.prepare("SELECT id, section_id, student_number FROM users WHERE id = ? AND role = 'student'").get(Number(req.params.id));
   if (!student) return res.status(404).json({ error: "Student not found." });
   if (req.user.role === "facilitator" && student.section_id !== req.user.sectionId) {
     return res.status(403).json({ error: "You can set school ID numbers only for students in your assigned section." });
   }
+  if (student.student_number) return res.status(409).json({ error: studentNumberLocked });
   const studentNumber = normalizeStudentNumber(req.body?.studentNumber ?? "");
   if (studentNumber === false) return res.status(400).json({ error: studentNumberRule });
+  if (!studentNumber) return res.status(400).json({ error: "Enter the school ID number." });
   if (studentNumber && await db.prepare("SELECT 1 FROM users WHERE student_number = ? AND id <> ?").get(studentNumber, student.id)) {
     return res.status(409).json({ error: "That school ID number is already used by another student." });
   }
@@ -2398,6 +2402,9 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
     ? body.studentNumber === undefined ? user.student_number : normalizeStudentNumber(body.studentNumber)
     : null;
   if (studentNumber === false) return res.status(400).json({ error: studentNumberRule });
+  if (user.student_number && (studentNumber || null) !== user.student_number) {
+    return res.status(409).json({ error: role === "student" ? studentNumberLocked : "This student has a saved school ID number, so the account cannot be changed to another role." });
+  }
   const course = role !== "student" ? null : body.course === undefined ? user.course : normalizeCourse(body.course);
   if (course === false) return res.status(400).json({ error: courseRule });
   const yearLevel = role !== "student" ? null : body.yearLevel === undefined ? user.year_level : normalizeYearLevel(body.yearLevel);

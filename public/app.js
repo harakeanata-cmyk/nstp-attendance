@@ -2990,6 +2990,9 @@ async function renderAssignments(main) {
   }
 }
 
+// Excuse letter decisions are shown as Excused / Unexcused (stored as approved / rejected).
+const excuseStatusLabels = { pending: "Pending", approved: "Excused", rejected: "Unexcused" };
+
 async function renderExcuses(main) {
   const student = state.user.role === "student";
   const admin = state.user.role === "admin";
@@ -3011,9 +3014,9 @@ async function renderExcuses(main) {
       ${requests.length ? `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
         <div class="assignment-top"><div><h3>${student ? escapeHtml(displayDate(item.session_date)) : `${escapeHtml(item.full_name)} · ${escapeHtml(displayDate(item.session_date))}`}</h3>
           <p>${escapeHtml(item.reason)}</p><div class="assignment-meta">${student ? "" : `${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · `}${item.reviewed_at ? `Reviewed ${escapeHtml(displayDate(item.reviewed_at.slice(0, 10)))} by ${escapeHtml(item.reviewer_name || "staff")}` : `Submitted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}`}</div>
-        </div><span class="badge ${item.status === "approved" ? "submitted" : item.status === "rejected" ? "absent" : "not-yet"}">${escapeHtml(item.status)}</span></div>
+        </div><span class="badge ${item.status === "approved" ? "submitted" : item.status === "rejected" ? "absent" : "not-yet"}">${escapeHtml(excuseStatusLabels[item.status] || item.status)}</span></div>
         ${attachmentLinks(item.files)}
-        ${!student && item.status === "pending" ? `<div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-excuse="${item.id}" data-status="approved">Approve</button><button class="btn btn-danger btn-small" data-review-excuse="${item.id}" data-status="rejected">Reject</button></div>` : ""}
+        ${!student && item.status === "pending" ? `<div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-excuse="${item.id}" data-status="approved">Excused</button><button class="btn btn-danger btn-small" data-review-excuse="${item.id}" data-status="rejected">Unexcused</button></div>` : ""}
       </article>`).join("")}</div>` : `<div class="empty">${student ? "You have not submitted any excuse letters." : "There are no excuse letters waiting for review."}</div>`}
     </section>`;
   document.getElementById("excuse-form")?.addEventListener("submit", async (event) => {

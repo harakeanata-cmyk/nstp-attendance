@@ -1023,3 +1023,4 @@ body.modal-open { overflow: hidden; }
   .camera-panel #qr-reader video { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); }
   .camera-panel .scan-result { margin-top: 10px; }
 }
+.assignment-top > .badge { flex: none; align-self: flex-start; }

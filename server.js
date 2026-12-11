@@ -4003,7 +4003,7 @@ app.post("/api/excuses", upload.array("files", 3), async (req, res) => {
     WHERE user_id = ? AND session_date = ? AND status IN ('pending', 'approved')
   `).get(req.user.id, sessionDate);
   if (existing) {
-    return res.status(409).json({ error: "An excuse letter for this date is already pending or approved." });
+    return res.status(409).json({ error: "An excuse letter for this date is already pending or marked excused." });
   }
   if (!uploadedFilesAreValid(req.files)) {
     return res.status(400).json({ error: "One or more attachments do not match their file type." });
@@ -4028,7 +4028,7 @@ app.patch("/api/excuses/:id", requireAuth, async (req, res) => {
   }
   const status = req.body?.status;
   if (!["approved", "rejected"].includes(status)) {
-    return res.status(400).json({ error: "Choose approved or rejected." });
+    return res.status(400).json({ error: "Choose excused or unexcused." });
   }
   const request = await db.prepare(`
     SELECT excuse_requests.id, excuse_requests.status, users.section_id
@@ -4044,7 +4044,7 @@ app.patch("/api/excuses/:id", requireAuth, async (req, res) => {
     UPDATE excuse_requests SET status = ?, reviewed_by_user_id = ?, reviewed_at = ?
     WHERE id = ? AND status = 'pending'
   `).run(status, req.user.id, databaseTimestamp(), request.id);
-  req.audit = { details: `Excuse letter #${request.id}: ${status}` };
+  req.audit = { details: `Excuse letter #${request.id}: ${status === "approved" ? "excused" : "unexcused"}` };
   res.json({ ok: true, status });
 });
 

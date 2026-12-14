@@ -1359,3 +1359,8 @@ a.facilitator-email { color: var(--green); font-size: 13px; overflow-wrap: anywh
   .is-single .facilitator-info > .btn { grid-area: 1 / 2 / 4 / 3; align-self: center; margin: 0; }
   .is-single .facilitator-details { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 }
+
+/* Scanner: mirrored preview for front cameras and laptop webcams (only the picture; scanning reads the real image). */
+.scanner-box.is-mirrored #qr-reader video { transform: scaleX(-1); }
+#flip-camera[aria-pressed="true"] { border-color: var(--green); color: var(--green-dark, var(--green)); background: var(--green-light); }
+.camera-panel .toolbar { flex-wrap: wrap; }

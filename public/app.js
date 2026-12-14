@@ -2335,7 +2335,7 @@ async function renderScanner(main) {
           <div id="qr-reader"></div>
           <div id="scan-target" class="scan-target" aria-hidden="true"></div>
         </div>
-        <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button></div>
+        <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button><button class="btn btn-secondary" id="flip-camera" type="button" disabled title="Mirror the camera picture if it looks reversed">Flip view</button><button class="btn btn-secondary hidden" id="switch-camera" type="button" disabled title="Use another camera, for example the back camera">Switch camera</button></div>
         <div id="scan-result" class="scan-result">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
@@ -2442,6 +2442,45 @@ async function renderScanner(main) {
       button.disabled = false;
     }
   });
+  const flip = document.getElementById("flip-camera");
+  const switchCamera = document.getElementById("switch-camera");
+  const scannerBox = cameraPanel.querySelector(".scanner-box");
+  let activeCamera = null;
+  let cameraList = [];
+  // Front cameras and laptop webcams are shown mirrored, like a selfie view; back cameras are shown as they are.
+  // "Flip view" lets the user change this, and the choice is remembered for that camera.
+  const mirrorKey = (camera) => `nstp-scanner-mirror:${camera.id || camera.label}`;
+  function cameraFacesUser(camera) {
+    const track = document.querySelector("#qr-reader video")?.srcObject?.getVideoTracks?.()[0];
+    const facing = track?.getSettings?.().facingMode;
+    if (facing) return facing === "user";
+    return !/back|rear|environment/i.test(camera.label || "");
+  }
+  function applyCameraMirror(camera) {
+    let saved = null;
+    try { saved = localStorage.getItem(mirrorKey(camera)); } catch {}
+    const mirrored = saved ? saved === "on" : cameraFacesUser(camera);
+    scannerBox.classList.toggle("is-mirrored", mirrored);
+    flip.setAttribute("aria-pressed", String(mirrored));
+  }
+  flip.addEventListener("click", () => {
+    if (!activeCamera) return;
+    const mirrored = !scannerBox.classList.contains("is-mirrored");
+    scannerBox.classList.toggle("is-mirrored", mirrored);
+    flip.setAttribute("aria-pressed", String(mirrored));
+    try { localStorage.setItem(mirrorKey(activeCamera), mirrored ? "on" : "off"); } catch {}
+  });
+  switchCamera.addEventListener("click", async () => {
+    if (cameraList.length < 2 || !activeCamera) return;
+    const next = cameraList[(cameraList.findIndex((camera) => camera.id === activeCamera.id) + 1) % cameraList.length];
+    switchCamera.disabled = true;
+    try {
+      if (state.scanner?.isScanning) await state.scanner.stop();
+    } catch {}
+    state.scannerCameraId = next.id;
+    start.disabled = false;
+    start.click();
+  });
   start.addEventListener("click", async () => {
     if (state.scanner?.isScanning) return;
     if (!state.scanner) {
@@ -2467,7 +2506,9 @@ async function renderScanner(main) {
     try {
       const cameras = await Html5Qrcode.getCameras();
       if (!cameras.length) throw new Error("No camera was found. Connect a camera or use manual code entry.");
-      const camera = cameras.find(({ label }) => /back|rear|environment/i.test(label)) || cameras[0];
+      cameraList = cameras;
+      const camera = cameras.find(({ id }) => id === state.scannerCameraId)
+        || cameras.find(({ label }) => /back|rear|environment/i.test(label)) || cameras[0];
       await state.scanner.start(
         camera.id,
         {
@@ -2486,6 +2527,12 @@ async function renderScanner(main) {
       );
       start.textContent = "Camera running";
       stop.disabled = false;
+      activeCamera = camera;
+      state.scannerCameraId = camera.id;
+      applyCameraMirror(camera);
+      flip.disabled = false;
+      switchCamera.classList.toggle("hidden", cameras.length < 2);
+      switchCamera.disabled = cameras.length < 2;
       result.className = "scan-result";
       result.textContent = "Camera is ready. Hold a student QR code or barcode in view.";
       requestAnimationFrame(() => centerInViewport(cameraPanel, { always: true }));
@@ -2503,6 +2550,9 @@ async function renderScanner(main) {
       start.disabled = false;
       start.textContent = "Start camera";
       stop.disabled = true;
+      flip.disabled = true;
+      switchCamera.disabled = true;
+      activeCamera = null;
       result.className = "scan-result";
       result.textContent = "Camera stopped.";
     } catch (error) {

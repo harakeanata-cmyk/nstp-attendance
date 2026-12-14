@@ -539,7 +539,7 @@ function renderLogin() {
     <section class="auth-wrap signin-wrap">
       <div class="signin-campus">
         <div class="signin-identity">
-          <img class="signin-logo" src="/nstp-logo.png" alt="NSTP" width="64" height="64">
+          <img class="signin-logo" src="/nstp-seal.webp" alt="NSTP" width="64" height="64">
           <div>
             <strong>Notre Dame of Marbel University</strong>
             <span>National Service Training Program</span>
@@ -754,7 +754,7 @@ async function renderPortal() {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="topbar-row">
-      <div class="brand"><img class="brand-logo" src="/nstp-logo.png" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
+      <div class="brand"><img class="brand-logo" src="/nstp-seal.webp" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
       <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
       ${navMarkup.top}
@@ -2340,7 +2340,28 @@ async function renderSessionSchedule(main) {
   });
 }
 
+// Start the camera library alongside scanner data, never on the sign-in page.
+// A failed download leaves manual entry available and can be retried on click.
+let scannerLibrary;
+function loadScannerLibrary() {
+  if (!scannerLibrary) {
+    scannerLibrary = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "/vendor/html5-qrcode.min.js";
+      script.onload = () => resolve();
+      script.onerror = () => {
+        scannerLibrary = null;
+        script.remove();
+        reject(new Error("Camera tools could not load. Try again or use manual entry."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return scannerLibrary;
+}
+
 async function renderScanner(main) {
+  loadScannerLibrary().catch(() => {});
   const isStudentScanner = state.user.role === "student";
   const isFacilitatorScanner = state.user.role === "facilitator";
   const isSectionScanner = isStudentScanner || isFacilitatorScanner;
@@ -2517,27 +2538,30 @@ async function renderScanner(main) {
   });
   start.addEventListener("click", async () => {
     if (state.scanner?.isScanning) return;
-    if (!state.scanner) {
-      state.scanner = new Html5Qrcode("qr-reader", {
-        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-        formatsToSupport: [
-          Html5QrcodeSupportedFormats.QR_CODE,
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.CODE_39,
-          Html5QrcodeSupportedFormats.CODE_93,
-          Html5QrcodeSupportedFormats.EAN_13,
-          Html5QrcodeSupportedFormats.EAN_8,
-          Html5QrcodeSupportedFormats.UPC_A,
-          Html5QrcodeSupportedFormats.UPC_E,
-          Html5QrcodeSupportedFormats.ITF
-        ]
-      });
-    }
     start.disabled = true;
     start.textContent = "Starting camera…";
     result.className = "scan-result";
-    result.textContent = "Requesting camera access…";
     try {
+      result.textContent = "Loading camera tools…";
+      await loadScannerLibrary();
+      if (!start.isConnected) return;
+      if (!state.scanner) {
+        state.scanner = new Html5Qrcode("qr-reader", {
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          formatsToSupport: [
+            Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.CODE_93,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+            Html5QrcodeSupportedFormats.ITF
+          ]
+        });
+      }
+      result.textContent = "Requesting camera access…";
       const cameras = await Html5Qrcode.getCameras();
       if (!cameras.length) throw new Error("No camera was found. Connect a camera or use manual code entry.");
       cameraList = cameras;

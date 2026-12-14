@@ -100,18 +100,34 @@ button { cursor: pointer; }
 .app-shell { min-height: 100vh; }
 .loading { display: grid; justify-items: center; gap: 12px; padding: 5rem 1rem; text-align: center; color: var(--muted); }
 .loading p { margin: 0; }
-.portal-loading { min-height: 100svh; align-content: center; gap: 20px; font: 600 15px "Manrope", var(--ui-font); }
-.loading-seal { position: relative; padding: 6px; background: #fff; border-radius: 50%; box-shadow: 0 8px 26px #0a402f18; }
+.portal-loading {
+  min-height: 100svh;
+  align-content: center;
+  gap: 22px;
+  background: radial-gradient(circle at center, #fff 0%, #edf6f0 85%);
+  color: #526c63;
+  font: 500 14px/1.5 "Manrope", var(--ui-font);
+}
+.portal-loading strong { display: block; margin-bottom: 3px; font-size: 20px; font-weight: 800; letter-spacing: -.035em; color: #10362d; }
+.loading-seal {
+  position: relative;
+  padding: 5px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 5px #e1efe7, 0 10px 28px #0a402f1c;
+}
 .loading-seal img { display: block; border-radius: 50%; }
 .loading-seal::after {
   content: "";
   position: absolute;
-  inset: 0;
-  border: 3px solid #dfebe5;
-  border-top-color: #06634d;
-  border-right-color: #e6b342;
+  inset: -5px;
+  background: conic-gradient(transparent 12%, #087053 51%, #06634d 70%, transparent 70% 73%, #e6b342 73% 85%, transparent 85%);
+  -webkit-mask: radial-gradient(closest-side, transparent 92%, black 94%);
+  mask: radial-gradient(closest-side, transparent 92%, black 94%);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loading-seal::after { animation: spin .85s linear infinite; }
 }
 .loading-help { display: grid; justify-items: center; gap: 10px; max-width: 320px; font-size: 13px; line-height: 1.5; }
 .storage-warning { margin: 0 0 4px; padding: 10px 12px; border: 1px solid var(--amber-line); border-radius: 9px; color: var(--amber-ink); background: var(--amber-light); font-size: 12px; line-height: 1.5; }
@@ -874,7 +890,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
   background:
     linear-gradient(165deg, #001f1ff5, #042a2580 17%, transparent 40%),
     linear-gradient(to bottom, #002e275c, transparent 32%, #002e2729 44%, #002e27cf 74%, #002b25 100%),
-    #06392f url("/signin-background.png") 32% center / cover no-repeat;
+    #06392f url("/signin-campus.webp") 32% center / cover no-repeat;
 }
 .signin-campus::after {
   content: "";
@@ -1148,7 +1164,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
     min-height: clamp(170px, 26svh, 310px);
     padding: 22px max(7vw, 50% - 221px) calc(var(--overlap) + 24px);
     background-position: center, center, 32% 59%;
-    background-image: linear-gradient(100deg, #002922eb, #062f2755), linear-gradient(transparent, #032e2780), url("/signin-background.png");
+    background-image: linear-gradient(100deg, #002922eb, #062f2755), linear-gradient(transparent, #032e2780), url("/signin-campus.webp");
   }
   .signin-identity { gap: 13px; }
   .signin-identity .signin-logo { width: 44px; height: 44px; outline-offset: 2px; }

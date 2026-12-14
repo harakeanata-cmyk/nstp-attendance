@@ -7,15 +7,16 @@
   <title>NSTP Attendance</title>
   <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32 48x48 64x64">
   <link rel="apple-touch-icon" href="/nstp-logo.png">
+  <link rel="preload" href="/nstp-seal.webp" as="image" fetchpriority="high">
+  <link rel="preload" href="/api/setup" as="fetch" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <script src="/vendor/html5-qrcode.min.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <main id="app" class="app-shell">
     <div class="loading portal-loading" role="status">
-      <span class="loading-seal" aria-hidden="true"><img src="/nstp-logo.png" alt="" width="72" height="72"></span>
-      <p>Loading attendance portal…</p>
+      <span class="loading-seal" aria-hidden="true"><img src="/nstp-seal.webp" alt="" width="76" height="76" fetchpriority="high"></span>
+      <p><strong>NSTP Attendance</strong>Loading portal…</p>
       <div id="loading-help" class="loading-help hidden">
         <p>This is taking longer than usual. Check your internet connection.</p>
         <button class="btn btn-primary" type="button" onclick="window.location.reload()">Reload</button>

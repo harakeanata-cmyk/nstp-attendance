@@ -537,23 +537,48 @@ function renderLogin() {
   applyTheme("light");
   appRoot.innerHTML = `
     <section class="auth-wrap signin-wrap">
+      <div class="signin-campus">
+        <div class="signin-identity">
+          <img class="signin-logo" src="/nstp-logo.png" alt="" width="60" height="60">
+          <strong>NSTP</strong>
+          <span>National Service<br>Training Program</span>
+        </div>
+        <div class="signin-caption">
+          <div class="signin-brand">Attendance <em>Portal</em></div>
+          <div class="signin-programs"><span>CWTS</span><span>LTS</span><span>ROTC</span></div>
+        </div>
+      </div>
       <div class="auth-card">
         <header class="signin-head">
-          <img class="signin-logo" src="/nstp-logo.png" alt="NSTP logo">
-          <div class="signin-brand">NSTP Attendance</div>
-          <h1>Welcome</h1>
-          <p class="signin-sub">Sign in to continue to the attendance portal.</p>
+          <h1>Welcome back<span aria-hidden="true">.</span></h1>
+          <p class="signin-sub">Sign in to your NSTP account to continue.</p>
         </header>
         ${state.storageWarning ? `<div class="storage-warning" role="status">${escapeHtml(state.storageWarning)}</div>` : ""}
         <form id="login-form">
-          <div class="field"><label for="login-username">Email</label><input id="login-username" name="username" autocomplete="username" required></div>
-          <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
-          <div id="login-error" class="form-error"></div>
+          <div class="field">
+            <label for="login-username">Email or username</label>
+            <input id="login-username" name="username" autocomplete="username" placeholder="Enter your email or username" required>
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+          </div>
+          <div id="login-error" class="form-error" role="alert"></div>
           <button class="btn btn-primary btn-block" type="submit">Log In</button>
         </form>
-        <div class="demo-login"><div><strong>Quick demo login</strong><span>Choose a role to explore the app. Demo sessions can change data in this installation.</span></div><div class="demo-buttons">${demoRoles.map(([role, label]) => `<button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button">Quick login as ${label}</button>`).join("")}</div><div id="demo-login-error" class="form-error"></div></div>
+        <div class="demo-login" role="group" aria-labelledby="demo-title" aria-describedby="demo-note">
+          <strong id="demo-title">Quick demo login</strong>
+          <div class="demo-buttons">${demoRoles.map(([role, label]) => `
+            <button class="btn btn-secondary btn-block" data-demo-role="${role}" type="button" aria-label="Quick login as ${label}">${label}</button>`).join("")}
+          </div>
+          <p id="demo-note">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+            Demo accounts can make changes to live data.
+          </p>
+          <div id="demo-login-error" class="form-error" role="alert"></div>
+        </div>
         <div id="history-return-error" class="form-error" role="alert"></div>
-        <div class="auth-foot">Accounts are created by NSTP staff. Contact your administrator for access.</div>
+        <div class="auth-foot"><strong>Need an account?</strong> Contact your NSTP administrator.</div>
       </div>
     </section>`;
   document.getElementById("login-form").addEventListener("submit", async (event) => {

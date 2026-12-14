@@ -550,7 +550,7 @@ function renderLogin() {
       </div>
       <div class="auth-card">
         <header class="signin-head">
-          <h1>Welcome back<span aria-hidden="true">.</span></h1>
+          <h1>Welcome <span class="signin-accent">back<svg aria-hidden="true" viewBox="0 0 140 16" preserveAspectRatio="none"><path d="M2 13C30 4 93 -1 135 6Q142 8 137 10C94 6 52 8 3 15Q0 15 2 13Z"/></svg></span></h1>
           <p class="signin-sub">Sign in to your NSTP account to continue.</p>
         </header>
         ${state.storageWarning ? `<div class="storage-warning" role="status">${escapeHtml(state.storageWarning)}</div>` : ""}

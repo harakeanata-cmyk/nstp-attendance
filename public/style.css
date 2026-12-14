@@ -1024,3 +1024,38 @@ body.modal-open { overflow: hidden; }
   .camera-panel .scan-result { margin-top: 10px; }
 }
 .assignment-top > .badge { flex: none; align-self: flex-start; }
+
+/* Facilitator profiles (Overview): photo or initials, name, section, email, message, contact, and consultation hours. */
+.facilitator-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; gap: 14px; }
+.facilitator-card { display: flex; align-items: flex-start; gap: 16px; min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); }
+.facilitator-card.is-me { border-color: color-mix(in srgb, var(--green) 35%, var(--line)); background: color-mix(in srgb, var(--green) 4%, var(--paper)); }
+.facilitator-photo { width: 76px; height: 76px; flex: none; border-radius: 50%; object-fit: cover; background: var(--surface-soft); box-shadow: 0 0 0 3px var(--paper), 0 0 0 4px var(--line); }
+.facilitator-photo.is-large { width: 104px; height: 104px; }
+.facilitator-initials { display: grid; place-items: center; color: var(--green-dark, var(--green)); background: var(--green-light); font-size: 24px; font-weight: 700; letter-spacing: .02em; }
+.facilitator-photo.is-large.facilitator-initials { font-size: 32px; }
+.facilitator-info { display: grid; gap: 4px; min-width: 0; flex: 1; justify-items: start; }
+.facilitator-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.facilitator-info h3 { margin: 0; font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; }
+.facilitator-role { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.facilitator-email { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+a.facilitator-email { color: var(--green); font-size: 13px; overflow-wrap: anywhere; }
+.facilitator-bio { margin: 6px 0 0; color: var(--ink); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.facilitator-details { display: grid; gap: 8px; width: 100%; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line-soft, var(--line)); }
+.facilitator-details > div { display: grid; gap: 1px; font-size: 13px; }
+.facilitator-details dt { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.facilitator-details dd { margin: 0; overflow-wrap: anywhere; }
+.facilitator-hint { margin: 6px 0 0; }
+.facilitator-info > .btn { margin-top: 10px; }
+.facilitator-editor { display: grid; gap: 4px; }
+.facilitator-photo-field { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; }
+.facilitator-photo-actions { display: grid; gap: 8px; justify-items: start; }
+.facilitator-photo-pick { cursor: pointer; }
+.facilitator-remove-photo { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.facilitator-profile-modal { width: min(100%, 520px); text-align: left; }
+@media (max-width: 640px) {
+  .facilitator-grid { grid-template-columns: 1fr; }
+  .facilitator-card { padding: 14px; gap: 12px; }
+  .facilitator-photo { width: 60px; height: 60px; }
+  .facilitator-initials { font-size: 20px; }
+  .facilitator-photo-field { flex-direction: column; align-items: flex-start; gap: 12px; }
+}

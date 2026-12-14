@@ -1074,6 +1074,9 @@ async function renderOverview(main) {
       ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments and activities posted for your section will appear here.</div>`}
     </section>`;
   document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
+  // Facilitator profiles: students see who facilitates their section; facilitators keep their own profile up to date.
+  main.querySelector(".stats")?.insertAdjacentHTML("afterend", `<section class="panel facilitator-panel" id="facilitator-panel" aria-busy="true"><div class="loading"></div></section>`);
+  loadFacilitatorPanel(main.querySelector("#facilitator-panel"));
   const analyticsPanel = main.querySelector("#analytics-panel");
   if (analyticsPanel) {
     const analyticsTerm = () => [analyticsPanel.querySelector("[data-analytics-semester]").value, viewedSchoolYear()];
@@ -1101,6 +1104,119 @@ async function renderOverview(main) {
     button.addEventListener("click", () => switchView(button.dataset.dashboardView));
   });
   bindStudentReportLinks(main);
+}
+
+// ---------- Facilitator profiles ----------
+
+function facilitatorInitials(name) {
+  const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+function facilitatorAvatar(person, size = "") {
+  return person.photoUrl
+    ? `<img class="facilitator-photo ${size}" src="${escapeHtml(person.photoUrl)}" alt="Photo of ${escapeHtml(person.name)}" loading="lazy">`
+    : `<div class="facilitator-photo facilitator-initials ${size}" aria-hidden="true">${escapeHtml(facilitatorInitials(person.name))}</div>`;
+}
+
+function facilitatorCard(person, { showSection = false } = {}) {
+  const details = [
+    ["Contact", person.contact],
+    ["Consultation hours", person.availability]
+  ].filter(([, value]) => value);
+  const empty = !person.bio && !details.length && !person.photoUrl;
+  return `<article class="facilitator-card${person.isMe ? " is-me" : ""}">
+    ${facilitatorAvatar(person)}
+    <div class="facilitator-info">
+      <div class="facilitator-name-row"><h3>${escapeHtml(person.name)}</h3>${person.isMe ? `<span class="badge">You</span>` : ""}</div>
+      <div class="facilitator-role">Facilitator${showSection || person.isMe ? ` · ${escapeHtml(person.sectionName || "No section")}` : ""}</div>
+      ${person.email.includes("@") ? `<a class="facilitator-email" href="mailto:${escapeHtml(person.email)}">${escapeHtml(person.email)}</a>` : `<span class="facilitator-email">${escapeHtml(person.email)}</span>`}
+      ${person.bio ? `<p class="facilitator-bio">${escapeHtml(person.bio)}</p>` : ""}
+      ${details.length ? `<dl class="facilitator-details">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : ""}
+      ${empty && person.isMe ? `<p class="subtle facilitator-hint">Add a photo and a short message so your students can recognize you.</p>` : ""}
+      ${person.isMe ? `<button class="btn btn-primary btn-small" type="button" data-edit-facilitator-profile>Edit my profile</button>` : ""}
+    </div>
+  </article>`;
+}
+
+async function loadFacilitatorPanel(panel) {
+  if (!panel) return;
+  const role = state.user.role;
+  let data;
+  try {
+    data = await request("/api/facilitator-profiles");
+  } catch (error) {
+    panel.innerHTML = `<div class="form-error">${escapeHtml(errorText(error))}</div>`;
+    return;
+  }
+  if (!panel.isConnected) return;
+  const people = data.facilitators;
+  const title = role === "student" ? (people.length === 1 ? "Your facilitator" : "Your facilitators")
+    : role === "facilitator" ? (people.length > 1 ? "Facilitator profiles" : "My facilitator profile") : "Facilitators";
+  const caption = role === "student"
+    ? (people.length ? `The facilitator${people.length === 1 ? "" : "s"} assigned to ${escapeHtml(data.sectionName || "your section")}.` : "")
+    : role === "facilitator" ? `Students in ${escapeHtml(state.user.sectionName || "your section")} see this profile on their Overview.`
+      : `${people.length} facilitator${people.length === 1 ? "" : "s"}. Students see the profile of the facilitators in their section.`;
+  const ordered = [...people].sort((a, b) => Number(b.isMe) - Number(a.isMe));
+  const emptyText = role === "student"
+    ? (state.user.sectionId ? "No facilitator is assigned to your section yet." : "You are not assigned to a section yet.")
+    : role === "facilitator" ? "Ask an admin to assign you to a section first." : "No facilitator accounts yet.";
+  panel.removeAttribute("aria-busy");
+  panel.innerHTML = `<div class="panel-head"><div><h2>${title}</h2>${caption ? `<p>${caption}</p>` : ""}</div></div>
+    ${ordered.length ? `<div class="facilitator-grid${ordered.length === 1 ? " is-single" : ""}">${ordered.map((person) => facilitatorCard(person, { showSection: role === "admin" })).join("")}</div>` : `<div class="empty">${emptyText}</div>`}`;
+  panel.querySelector("[data-edit-facilitator-profile]")?.addEventListener("click", () => {
+    openFacilitatorProfileEditor(ordered.find((person) => person.isMe), () => loadFacilitatorPanel(panel));
+  });
+}
+
+function openFacilitatorProfileEditor(me, onSaved) {
+  openFormModal({
+    title: "Edit my profile",
+    description: "Students in your section see this on their Overview. Your name and email come from your account.",
+    fields: `<div class="facilitator-editor">
+      <div class="facilitator-photo-field">
+        <div data-photo-preview>${facilitatorAvatar(me, "is-large")}</div>
+        <div class="facilitator-photo-actions">
+          <label class="btn btn-secondary btn-small facilitator-photo-pick">${me.photoUrl ? "Change photo" : "Add photo"}<input name="photo" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden></label>
+          ${me.photoUrl ? `<label class="facilitator-remove-photo"><input type="checkbox" name="removePhoto" value="1"> Remove photo</label>` : ""}
+          <span class="field-hint">JPG or PNG, up to 3 MB. A clear photo of your face helps students recognize you.</span>
+        </div>
+      </div>
+      <label class="field">Message to students (optional)<textarea name="bio" rows="3" maxlength="500" placeholder="For example: Hi! I'm your NSTP facilitator for this section.">${escapeHtml(me.bio)}</textarea></label>
+      <label class="field">Contact (optional)<input name="contact" maxlength="150" placeholder="For example: Messenger: Juan Dela Cruz · 0917 123 4567" value="${escapeHtml(me.contact)}"></label>
+      <label class="field">Consultation hours (optional)<input name="availability" maxlength="150" placeholder="For example: Saturdays after the session, Room 204" value="${escapeHtml(me.availability)}"></label>
+    </div>`,
+    submitLabel: "Save profile",
+    onOpen(form) {
+      form.classList.add("facilitator-profile-modal");
+      const input = form.querySelector("[name=photo]");
+      const preview = form.querySelector("[data-photo-preview]");
+      const remove = form.querySelector("[name=removePhoto]");
+      input.addEventListener("change", () => {
+        const file = input.files[0];
+        if (!file) return;
+        if (remove) remove.checked = false;
+        form.querySelector(".facilitator-photo-pick").firstChild.textContent = "Change photo";
+        const url = URL.createObjectURL(file);
+        preview.innerHTML = `<img class="facilitator-photo is-large" src="${url}" alt="New photo preview">`;
+      });
+      remove?.addEventListener("change", () => {
+        if (remove.checked) {
+          input.value = "";
+          preview.innerHTML = facilitatorAvatar({ ...me, photoUrl: "" }, "is-large");
+        } else preview.innerHTML = facilitatorAvatar(me, "is-large");
+      });
+    },
+    async onSubmit(values, form) {
+      const file = form.querySelector("[name=photo]").files[0];
+      if (file && file.size > 3 * 1024 * 1024) throw new Error("The profile photo must be 3 MB or smaller.");
+      const body = new FormData(form);
+      if (!file) body.delete("photo");
+      await request("/api/facilitator-profile", { method: "PUT", body });
+      showToast("Profile saved. Students in your section can see it.");
+      onSaved?.();
+    }
+  });
 }
 
 // ---------- Overview analytics (facilitators and admins) ----------

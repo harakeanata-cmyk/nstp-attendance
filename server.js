@@ -128,6 +128,14 @@ const schema = `
     file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
     PRIMARY KEY (transfer_id, file_id)
   );
+  CREATE TABLE IF NOT EXISTS facilitator_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    bio TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '',
+    availability TEXT NOT NULL DEFAULT '',
+    photo_file_id INTEGER REFERENCES stored_files(id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS assignments (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
@@ -243,7 +251,7 @@ const postgresTables = [
   "sections", "users", "attendance", "attendance_void_requests", "session_schedules", "session_calendar", "assignments",
   "submissions", "stored_files", "assignment_files", "submission_history", "submission_files",
   "excuse_requests", "excuse_files", "account_setup_tokens", "sessions", "scanner_permissions",
-  "audit_log", "archive_exports", "mobile_scan_events", "program_transfer_requests", "program_transfer_files"
+  "audit_log", "archive_exports", "mobile_scan_events", "program_transfer_requests", "program_transfer_files", "facilitator_profiles"
 ];
 const postgresSchema = `
   CREATE TABLE IF NOT EXISTS sections (
@@ -369,6 +377,14 @@ const postgresSchema = `
     transfer_id INTEGER NOT NULL REFERENCES program_transfer_requests(id) ON DELETE CASCADE,
     file_id INTEGER NOT NULL UNIQUE REFERENCES stored_files(id) ON DELETE CASCADE,
     PRIMARY KEY (transfer_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS facilitator_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    bio TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '',
+    availability TEXT NOT NULL DEFAULT '',
+    photo_file_id INTEGER REFERENCES stored_files(id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS assignment_files (
     assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
@@ -750,7 +766,8 @@ const auditLabels = {
   "POST /api/assignments/:id/nas": "Sent an archive to the NAS",
   "POST /api/assignments/:id/submissions": "Submitted an assignment response",
   "POST /api/excuses": "Submitted an excuse letter",
-  "PATCH /api/excuses/:id": "Reviewed an excuse letter"
+  "PATCH /api/excuses/:id": "Reviewed an excuse letter",
+  "PUT /api/facilitator-profile": "Updated facilitator profile"
 };
 
 async function writeAudit(actor, action, details = "") {
@@ -1180,6 +1197,85 @@ app.get("/api/me", requireAuth, async (req, res) => {
     SELECT 1 FROM scanner_permissions WHERE student_user_id = ? AND section_id = ?
   `).get(req.user.id, req.user.sectionId));
   res.json({ user: { ...req.user, canScan }, csrfToken: req.csrfToken, timeZone });
+});
+
+// Facilitator profiles: a photo, a short message, contact details, and consultation hours,
+// so students can recognize the facilitators of their section.
+const facilitatorProfileLimits = { bio: 500, contact: 150, availability: 150 };
+const facilitatorPhotoMaxBytes = 3 * 1024 * 1024;
+
+function facilitatorProfileRow(row, viewer) {
+  return {
+    id: row.id,
+    name: row.full_name,
+    email: row.username,
+    sectionId: row.section_id,
+    sectionName: row.section_name || "",
+    bio: row.bio || "",
+    contact: row.contact || "",
+    availability: row.availability || "",
+    photoUrl: row.photo_file_id ? `/api/files/${row.photo_file_id}` : "",
+    updatedAt: row.updated_at || "",
+    isMe: row.id === viewer.id
+  };
+}
+
+app.get("/api/facilitator-profiles", requireAuth, async (req, res) => {
+  const admin = req.user.role === "admin";
+  if (!admin && !req.user.sectionId) return res.json({ sectionName: "", facilitators: [] });
+  const rows = await db.prepare(`
+    SELECT users.id, users.full_name, users.username, users.section_id, sections.name AS section_name,
+           facilitator_profiles.bio, facilitator_profiles.contact, facilitator_profiles.availability,
+           facilitator_profiles.photo_file_id, facilitator_profiles.updated_at
+    FROM users
+    LEFT JOIN sections ON sections.id = users.section_id
+    LEFT JOIN facilitator_profiles ON facilitator_profiles.user_id = users.id
+    WHERE users.role = 'facilitator' ${admin ? "" : "AND users.section_id = ?"}
+    ORDER BY sections.name, users.full_name
+  `).all(...(admin ? [] : [req.user.sectionId]));
+  res.json({
+    sectionName: admin ? "" : (rows[0]?.section_name || req.user.sectionName || ""),
+    facilitators: rows.map((row) => facilitatorProfileRow(row, req.user))
+  });
+});
+
+app.put("/api/facilitator-profile", requireAuth, upload.single("photo"), async (req, res) => {
+  if (req.user.role !== "facilitator") return res.status(403).json({ error: "Only facilitators have a facilitator profile." });
+  const values = {};
+  for (const [field, limit] of Object.entries(facilitatorProfileLimits)) {
+    const value = String(req.body?.[field] ?? "").replace(/\r\n/g, "\n").trim();
+    if (value.length > limit) return res.status(400).json({ error: `Keep the ${field === "bio" ? "message" : field} under ${limit} characters.` });
+    values[field] = value;
+  }
+  const photo = req.file;
+  if (photo) {
+    const extension = path.extname(photo.originalname).toLowerCase();
+    if (![".jpg", ".jpeg", ".png"].includes(extension) || !uploadedFileSignatureMatches(photo)) {
+      return res.status(400).json({ error: "The profile photo must be a JPG or PNG image." });
+    }
+    if (photo.size > facilitatorPhotoMaxBytes) return res.status(413).json({ error: "The profile photo must be 3 MB or smaller." });
+  }
+  const existing = await db.prepare("SELECT photo_file_id FROM facilitator_profiles WHERE user_id = ?").get(req.user.id);
+  let photoFileId = existing?.photo_file_id || null;
+  const removePhoto = req.body?.removePhoto === "1" || req.body?.removePhoto === "true";
+  await db.transaction(async () => {
+    const oldPhoto = photoFileId;
+    if (photo) [photoFileId] = await saveUploadedFiles([photo], req.user.id);
+    else if (removePhoto) photoFileId = null;
+    const now = databaseTimestamp();
+    if (existing) {
+      await db.prepare(`
+        UPDATE facilitator_profiles SET bio = ?, contact = ?, availability = ?, photo_file_id = ?, updated_at = ? WHERE user_id = ?
+      `).run(values.bio, values.contact, values.availability, photoFileId, now, req.user.id);
+    } else {
+      await db.prepare(`
+        INSERT INTO facilitator_profiles (user_id, bio, contact, availability, photo_file_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(req.user.id, values.bio, values.contact, values.availability, photoFileId, now);
+    }
+    if (oldPhoto && oldPhoto !== photoFileId) await db.prepare("DELETE FROM stored_files WHERE id = ?").run(oldPhoto);
+  });
+  req.audit = { details: `${req.user.fullName || req.user.full_name || req.user.username}${photo ? " · new photo" : removePhoto ? " · photo removed" : ""}` };
+  res.json({ ok: true });
 });
 
 app.get("/api/scanner-permissions", requireAuth, async (req, res) => {
@@ -3927,6 +4023,16 @@ app.get("/api/files/:id", requireAuth, async (req, res) => {
   `).get(fileId);
   // Transfer request files: the student who sent them and admins (who review transfers).
   const canAccessTransfer = transferOwner && (req.user.role === "admin" || (req.user.role === "student" && req.user.id === transferOwner.id));
+  const profilePhotoOwner = await db.prepare(`
+    SELECT users.id, users.section_id FROM facilitator_profiles JOIN users ON users.id = facilitator_profiles.user_id
+    WHERE facilitator_profiles.photo_file_id = ?
+  `).get(fileId);
+  // Facilitator photos: admins, the facilitator, and everyone in that facilitator's section.
+  const canAccessProfilePhoto = profilePhotoOwner && (
+    req.user.role === "admin" ||
+    req.user.id === profilePhotoOwner.id ||
+    (profilePhotoOwner.section_id !== null && req.user.sectionId === profilePhotoOwner.section_id)
+  );
   const canAccessSubmission = submissionOwner && (
     req.user.role === "admin" ||
     (req.user.role === "facilitator" && req.user.sectionId === submissionOwner.section_id) ||
@@ -3942,10 +4048,11 @@ app.get("/api/files/:id", requireAuth, async (req, res) => {
     assignmentFile.section_id === null ||
     assignmentFile.section_id === req.user.sectionId
   );
-  if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse && !canAccessTransfer) {
+  if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse && !canAccessTransfer && !canAccessProfilePhoto) {
     return res.status(403).json({ error: "You cannot access this attachment." });
   }
   if (file.content) {
+    if (canAccessProfilePhoto) return res.type(file.mime_type).send(file.content);
     res.attachment(file.original_name);
     return res.type(file.mime_type).send(file.content);
   }

@@ -55,6 +55,10 @@ Archive an assignment from **Assignments** or **Index**, then use **Send to NAS*
 
 Dated records of what changed in the system, with guidelines for each change, are kept in [docs/changes](docs/changes/) (for example [December 9, 2026](docs/changes/2026-12-09.md), [December 10, 2026](docs/changes/2026-12-10.md), [December 11, 2026](docs/changes/2026-12-11.md), and [December 14, 2026](docs/changes/2026-12-14.md)).
 
+## Progress reports
+
+- [Progress report, Days 1–10 (December 1–14, 2026)](docs/reports/progress-report-days-1-10.md): day-by-day and weekly progress, what the system can do now, testing, and next steps.
+
 ## Keeping collaborator copies in sync
 
 The shared VS Code workspace settings fetch GitHub updates every three minutes, so incoming commits appear in Source Control. Auto-fetch does not overwrite local files; each collaborator still needs to use **Pull** or **Sync Changes** to apply updates safely.

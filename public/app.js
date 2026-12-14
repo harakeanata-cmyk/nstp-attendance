@@ -754,7 +754,7 @@ async function renderPortal() {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="topbar-row">
-      <div class="brand"><img class="brand-logo" src="/nstp-seal.webp" alt="NSTP logo"><div><div class="brand-title">Attendance portal</div><div class="brand-caption">Saturday sessions</div></div></div>
+      <div class="brand"><img class="brand-logo" src="/nstp-seal.webp" alt="NSTP logo"><div><div class="brand-title">NSTP Attendance</div><div class="brand-caption">Notre Dame of Marbel University</div></div></div>
       <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
       ${navMarkup.top}
@@ -880,8 +880,8 @@ async function renderView() {
   finishRouteProgress();
 }
 
-function heading(title, description, eyebrow = "NSTP attendance") {
-  return `<div class="page-heading"><div><div class="eyebrow">${escapeHtml(eyebrow)}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div></div>`;
+function heading(title, description, context = "") {
+  return `<div class="page-heading"><div>${context ? `<div class="page-context">${escapeHtml(context)}</div>` : ""}<h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div></div>`;
 }
 
 function bindStudentReportLinks(container) {
@@ -1067,7 +1067,6 @@ async function renderOverview(main) {
   const role = state.user.role;
   const firstName = state.user.fullName.trim().split(/\s+/)[0] || state.user.fullName;
   const dashboardCopy = role === "student" ? {
-    eyebrow: "Student dashboard",
     title: `Welcome back, ${firstName}`,
     description: "Keep track of your attendance, semester standing, and reflections."
   } : null;
@@ -1080,18 +1079,18 @@ async function renderOverview(main) {
   const stats = role === "student" ? [
     { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "primary" },
     { label: "Late marks", value: student?.lates || 0, note: "3 late marks count as 1 absence", tone: "warning" },
-    { label: "Absences", value: student?.absences || 0, note: student?.dropped ? "Dropped status reached" : "3 absences means dropped", tone: "neutral" },
+    { label: "Absences", value: student?.absences || 0, note: student?.dropped ? "Dropped status reached" : "3 absences result in dropped status", tone: "neutral" },
     { label: "Reflections submitted", value: `${submitted}/${assignments.length}`, note: "Your assignment progress", tone: "neutral" }
   ] : [
-    { label: "Present today", value: present, note: displayDate(state.sessionDate), tone: "primary" },
-    { label: "Late check-ins", value: late, note: "Recorded for this date", tone: "warning" },
-    { label: "Absent today", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : "Recorded for this date", tone: "neutral" },
+    { label: "Present", value: present, note: displayDate(state.sessionDate), tone: "primary" },
+    { label: "Late check-ins", value: late, note: displayDate(state.sessionDate), tone: "warning" },
+    { label: "Absent", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : displayDate(state.sessionDate), tone: "neutral" },
     { label: role === "admin" ? "Assignments posted" : "Assignments", value: assignments.length, note: role === "admin" ? "Available to students" : "Open the module to review", tone: "neutral" }
   ];
   const dashboardHero = dashboardCopy ? `<section class="dashboard-hero" aria-labelledby="dashboard-title">
-      <div class="dashboard-intro"><div class="eyebrow">${escapeHtml(dashboardCopy.eyebrow)}</div><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
+      <div class="dashboard-intro"><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
       <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
-    </section>` : "";
+    </section>` : heading("Overview", `Session summary for ${longDate(state.sessionDate)}`);
   main.innerHTML = `${dashboardHero}
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
@@ -1862,14 +1861,15 @@ function attendanceTable(students, own = false, allowVoid = false, allowVoidRequ
 }
 
 function attendanceVoidRequestPanel(requests) {
-  const content = requests.length
-    ? `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
+  if (!requests.length) {
+    return `<section class="panel void-summary"><h2>Student void requests</h2><span>No pending requests</span></section>`;
+  }
+  const content = `<div class="assignment-list">${requests.map((item) => `<article class="assignment-card">
         <div class="assignment-top"><div><h3>${escapeHtml(item.full_name)}</h3><div class="assignment-meta">${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · ${escapeHtml(displayDate(item.session_date))}</div><div class="assignment-meta">Requested by ${escapeHtml(item.requested_by_name)} (${escapeHtml(item.requested_by_username)})</div></div><span class="badge not-yet">Pending</span></div>
         <p>Attendance: ${escapeHtml(item.status)} · IN ${escapeHtml(displayTime(item.check_in))} · OUT ${escapeHtml(displayTime(item.check_out))}</p>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-void="${item.id}" data-void-decision="approved">Approve void</button><button class="btn btn-danger btn-small" data-review-void="${item.id}" data-void-decision="rejected">Reject request</button></div>
-      </article>`).join("")}</div>`
-    : `<div class="empty">There are no pending student void requests.</div>`;
-  return `<section class="panel"><div class="panel-head"><div><h2>Student void requests</h2><p>Approving a request marks the attendance void; rejecting leaves it unchanged.</p></div><span class="badge">${requests.length} pending</span></div>${content}</section>`;
+      </article>`).join("")}</div>`;
+  return `<section class="panel"><div class="panel-head"><div><h2>Student void requests</h2><p>Approval voids the attendance record. Rejection leaves it unchanged.</p></div><span class="badge">${requests.length} pending</span></div>${content}</section>`;
 }
 
 function scannerAttendees(attendance, isStudentScanner) {
@@ -1953,8 +1953,8 @@ function schoolYearBarMarkup() {
         <span class="school-year-bar-icon" aria-hidden="true">${icons.schedule}</span>
         <label for="school-year-bar-select">School year</label>
         <select id="school-year-bar-select">${schoolYearOptions(year)}</select>
-        <span class="school-year-bar-note">${current ? "Showing the current school year." : `Showing ${escapeHtml(schoolYearText(year))}, not the current school year.`}</span>
-        ${current ? "" : `<button type="button" class="btn btn-secondary btn-small" id="school-year-bar-reset">Back to ${escapeHtml(schoolYearText(state.schoolYear))}</button>`}
+        ${current ? "" : `<span class="school-year-bar-note">Showing ${escapeHtml(schoolYearText(year))}, not the current school year.</span>
+        <button type="button" class="btn btn-secondary btn-small" id="school-year-bar-reset">Back to ${escapeHtml(schoolYearText(state.schoolYear))}</button>`}
       </div>`;
 }
 
@@ -2003,15 +2003,17 @@ async function renderAttendance(main) {
     : Array.isArray(students.voidRequests)
       ? attendanceVoidRequestPanel(students.voidRequests)
       : `<section class="panel form-error">Void-request review is unavailable. Restart the server to load the latest attendance API.</section>`;
-  main.innerHTML = `${heading("Attendance", own ? "Review your attendance and Saturday standing." : "Review daily check-ins and Saturday attendance standing.", "Attendance records")}
-    ${own ? `<section class="panel"><div class="panel-head"><div><h2>My attendance codes</h2><p>Email or existing username: <strong>${escapeHtml(state.user.username)}</strong>. Show either code to an authorized scanner, or give this identifier to an authorized scanner.</p></div></div>
+  main.innerHTML = `${heading("Attendance", own ? "View your Saturday check-ins and semester standing." : "Review check-ins and semester standing for Saturday sessions.")}
+    ${own ? `<section class="panel attendance-pass">
+      <div class="pass-intro"><h2>My attendance codes</h2><strong>${escapeHtml(state.user.username)}</strong>
+        <p>Show either code to authorized staff or give them your email or username.</p></div>
       <div class="code-grid">
         <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download QR</span></a></div>
         <div class="code-card"><strong>Code 128 barcode</strong><img class="barcode-image" src="/api/barcode/${encodeURIComponent(state.user.id)}" alt="Your attendance barcode"><a class="btn btn-primary btn-small" href="/api/barcode/${encodeURIComponent(state.user.id)}" download="nstp-barcode-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download barcode</span></a></div>
       </div>
     </section>` : ""}
     ${voidRequestPanel}
-    <section class="panel"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One IN and one OUT record per student per date.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Filter by date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
+    <section class="panel attendance-roster"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One check-in and one check-out per student each day.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Session date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
     ${students.noSession ? `<div class="no-session-note" role="status"><span class="no-session-icon" aria-hidden="true">${icons.schedule}</span><div><strong>No session on ${escapeHtml(longDate(students.date))}</strong><span>${escapeHtml(students.noSession.reason)}${students.noSession.source === "holiday" ? " (holiday)" : ""}. Nobody is marked absent for this date${state.user.role === "admin" ? "; to hold a session anyway, open Session times." : "."}</span></div></div>` : ""}
     <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
@@ -2220,7 +2222,7 @@ async function renderSessionSchedule(main) {
       });
     });
   };
-  main.innerHTML = `${heading("Attendance session times", "Set a check-in and check-out schedule for any attendance date.", "Admin settings")}
+  main.innerHTML = `${heading("Attendance session times", "Set a check-in and check-out schedule for any attendance date.")}
     <section class="panel">
       <div class="panel-head"><div><h2>Session schedule</h2><p>Unconfigured dates use the default times shown below.</p></div>
         <div class="field"><label for="schedule-date">Attendance date (Saturday)</label><input class="date-input" id="schedule-date" type="date" value="${escapeHtml(selectedDate)}"></div>
@@ -2647,7 +2649,7 @@ function centerInViewport(element, { always = false } = {}) {
 
 async function renderScannerPermissions(main) {
   const data = await request("/api/scanner-permissions");
-  main.innerHTML = `${heading("Scanner access", "Authorize one student from your section to scan classmates' QR codes and barcodes.", "Facilitator tools")}
+  main.innerHTML = `${heading("Scanner access", "Authorize one student from your section to scan classmates' QR codes and barcodes.")}
     <section class="panel">
       ${!data.section
         ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign your section from the People page.</div>`
@@ -2800,7 +2802,7 @@ async function renderRoster(main) {
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
   const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
-  main.innerHTML = `${heading(headingText, description, admin ? "Admin tools" : "Facilitator tools")}
+  main.innerHTML = `${heading(headingText, description)}
     <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use email addresses; passwords are managed by this app." : "Use the student's email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
       ${accountForm}
     </section>
@@ -2981,7 +2983,7 @@ async function renderSections(main) {
   const facilitators = users.filter((user) => user.role === "facilitator");
   const duplicateGroups = [...sections.reduce((groups, section) => groups.set(sectionKey(section.name), [...(groups.get(sectionKey(section.name)) || []), section]), new Map()).values()]
     .filter((group) => group.length > 1);
-  main.innerHTML = `${heading("Sections", "Add as many NSTP sections as you need; there is no 22-section limit.", "Class setup")}
+  main.innerHTML = `${heading("Sections", "Create and manage NSTP sections. You can add as many as you need.")}
     <section class="panel"><div class="panel-head"><div><h2>Create a section</h2><p>Section names must be unique. Extra spaces are removed, and names that differ only in spaces or capital letters (SECTION A, SECTIONA, Section   a) count as the same section.</p></div></div>
       <form id="section-form" class="toolbar"><input class="date-input" style="width:min(100%,320px)" name="name" maxlength="80" placeholder="e.g. NSTP 1 - Section A" required aria-describedby="section-name-hint"><button class="btn btn-primary" type="submit">Add section</button></form>
       <p id="section-name-hint" class="section-name-hint" role="status"></p>
@@ -3139,7 +3141,7 @@ function showSectionDetails(section, facilitators, students, trigger) {
 async function renderSubmissions(main) {
   const tabLabels = submissionTabs();
   if (!tabLabels.some(([tab]) => tab === state.activeSubmissionTab)) state.activeSubmissionTab = "assignments";
-  main.innerHTML = `${heading("Assignments", "Manage assignments, reflections, excuse letters, and archives.", "Learning module")}
+  main.innerHTML = `${heading("Assignments", "Manage assignments, reflections, excuse letters, and archives.")}
     <div class="submission-tabs" role="group" aria-label="Assignment and excuse-letter views">${tabLabels.map(([tab, label]) => `<button class="btn ${tab === state.activeSubmissionTab ? "btn-primary" : "btn-secondary"} btn-small" type="button" data-submission-tab="${tab}" aria-pressed="${tab === state.activeSubmissionTab}">${label}</button>`).join("")}</div>
     <div id="submission-module-content"></div>`;
   const content = document.getElementById("submission-module-content");
@@ -3918,7 +3920,7 @@ async function renderStudentProgramTransfer(main) {
       <div class="transfer-actions"><button class="btn btn-primary" type="submit">${icons.transfer}<span>Send transfer request</span></button></div>
     </form>`;
   const pendingCard = pending ? `<div class="transfer-pending"><div><strong>Request waiting for review</strong><span>${transferMove(pending.fromProgram, pending.toProgram)} · sent ${escapeHtml(displayTimestamp(pending.createdAt))}</span><p>${escapeHtml(pending.reason)}</p>${attachmentLinks(pending.files)}</div><button class="btn btn-secondary btn-small" type="button" data-cancel-transfer="${pending.id}">Cancel request</button></div>` : "";
-  main.innerHTML = `${heading("Program transfer", "Ask to move to another NSTP program during your first two weeks after enrollment.", "Requests")}
+  main.innerHTML = `${heading("Program transfer", "Ask to move to another NSTP program during your first two weeks after enrollment.")}
     <section class="panel"><div class="panel-head"><div><h2>Your program</h2><p>${escapeHtml(data.program)} · ${escapeHtml(programFullNames[data.program] || "")}${data.category ? ` · Category: ${escapeHtml(data.category)}` : ""}</p></div></div>
       ${windowNote}
       ${pendingCard}
@@ -3988,7 +3990,7 @@ async function renderProgramTransferReview(main) {
     const allowed = categoryPrograms(item.category);
     return item.category && allowed && !allowed.includes(item.toProgram) ? `<div class="subtle transfer-warning">Category ${escapeHtml(item.category)} will be removed (not under ${escapeHtml(item.toProgram)}).</div>` : "";
   };
-  main.innerHTML = `${heading("Program transfers", "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment.", "Requests")}
+  main.innerHTML = `${heading("Program transfers", "Review students' requests to move to another NSTP program. Students can request only within two weeks of enrollment.")}
     <section class="panel"><div class="panel-head"><div><h2>Waiting for review</h2><p>Open a request to read the student's reason, then approve or reject it.</p></div><span class="badge ${pending.length ? "late" : ""}">${pending.length} pending</span></div>
       ${pending.length ? `<div class="table-wrap"><table class="transfer-pending-table"><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Reason</th><th>Sent</th><th>Action</th></tr></thead><tbody>${pending.map((item) => `<tr>
         <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
@@ -4091,7 +4093,7 @@ async function renderPrograms(main) {
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const sessionDay = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
   const today = !isSaturday(sessionDay) ? saturdayOnOrBefore(sessionDay) : sessionDay;
-  main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`, "Programs")}
+  main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`)}
     <section class="panel"><div class="program-filters">
       <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
         ? `<option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`
@@ -4187,7 +4189,7 @@ async function renderAudit(main) {
   let entries = [];
   let hasMore = false;
   let search = "";
-  main.innerHTML = `${heading("Audit history", "Who changed what, and when: sign-ins, account and section changes, attendance, assignments, and archives.", "Admin tools")}
+  main.innerHTML = `${heading("Audit history", "Review sign-ins and changes to accounts, sections, attendance, assignments, and archives.")}
     <section class="panel"><div class="panel-head"><div><h2>Activity</h2><p id="audit-count">Loading…</p></div>
       <form id="audit-search-form" class="audit-search"><label class="search-field" for="audit-search">Search<input id="audit-search" type="search" placeholder="Person, action, or details" autocomplete="off"></label><button class="btn btn-secondary btn-small" type="submit">Search</button></form></div>
       <div id="audit-list"></div>

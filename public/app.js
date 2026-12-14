@@ -539,9 +539,11 @@ function renderLogin() {
     <section class="auth-wrap signin-wrap">
       <div class="signin-campus">
         <div class="signin-identity">
-          <img class="signin-logo" src="/nstp-logo.png" alt="" width="60" height="60">
-          <strong>NSTP</strong>
-          <span>National Service<br>Training Program</span>
+          <img class="signin-logo" src="/nstp-logo.png" alt="NSTP" width="64" height="64">
+          <div>
+            <strong>Notre Dame of Marbel University</strong>
+            <span>National Service Training Program</span>
+          </div>
         </div>
         <div class="signin-caption">
           <div class="signin-brand">Attendance <em>Portal</em></div>
@@ -551,7 +553,7 @@ function renderLogin() {
       <div class="auth-card">
         <header class="signin-head">
           <h1>Welcome <span class="signin-accent">back<svg aria-hidden="true" viewBox="0 0 140 16" preserveAspectRatio="none"><path d="M2 13C30 4 93 -1 135 6Q142 8 137 10C94 6 52 8 3 15Q0 15 2 13Z"/></svg></span></h1>
-          <p class="signin-sub">Sign in to your NSTP account to continue.</p>
+          <p class="signin-sub">Sign in to your NSTP account.</p>
         </header>
         ${state.storageWarning ? `<div class="storage-warning" role="status">${escapeHtml(state.storageWarning)}</div>` : ""}
         <form id="login-form">
@@ -573,7 +575,7 @@ function renderLogin() {
           </div>
           <p id="demo-note">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
-            Demo accounts can make changes to live data.
+            Demo accounts can change live data.
           </p>
           <div id="demo-login-error" class="form-error" role="alert"></div>
         </div>
@@ -585,6 +587,9 @@ function renderLogin() {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     const error = document.getElementById("login-error");
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    submit.setAttribute("aria-busy", "true");
+    submit.textContent = "Signing in…";
     error.textContent = "";
     try {
       await request("/api/login", { method: "POST", body: fields });
@@ -594,12 +599,15 @@ function renderLogin() {
       sessionStorage.setItem("nstp-signin-pending", "true");
       reloadApp();
     } catch (failure) {
+      submit.removeAttribute("aria-busy");
+      submit.textContent = "Log In";
       error.textContent = errorText(failure);
     }
   });
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     const buttons = [...document.querySelectorAll("[data-demo-role]")];
     buttons.forEach((item) => { item.disabled = true; });
+    button.setAttribute("aria-busy", "true");
     const error = document.getElementById("demo-login-error");
     error.textContent = "";
     try {
@@ -610,6 +618,7 @@ function renderLogin() {
       sessionStorage.setItem("nstp-signin-pending", "true");
       reloadApp();
     } catch (failure) {
+      button.removeAttribute("aria-busy");
       buttons.forEach((item) => { item.disabled = false; });
       error.textContent = errorText(failure);
     }

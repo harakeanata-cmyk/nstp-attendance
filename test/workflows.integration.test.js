@@ -870,6 +870,21 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(facilitatorExcuses.data.length, 1);
   const excuseFile = await facilitatorClient.requestAsset(facilitatorExcuses.data[0].files[0].url);
   assert.equal(excuseFile.status, 200);
+  await t.test("only the owner can edit a pending excuse letter and must retain a valid attachment", async () => {
+    const route = `/api/excuses/${excuse.data.id}`;
+    const edit = new FormData();
+    edit.set("sessionDate", "2026-12-04");
+    edit.set("reason", "Corrected reason");
+    edit.set("removeFile", facilitatorExcuses.data[0].files[0].id);
+    assert.equal((await studentBClient.request(route, { method: "PUT", body: edit })).status, 409);
+    assert.equal((await studentClient.request(route, { method: "PUT", body: edit })).status, 400);
+    edit.set("files", new Blob(["%PDF-1.4\nupdated"], { type: "application/pdf" }), "new.pdf");
+    assert.equal((await studentClient.request(route, { method: "PUT", body: edit })).status, 200);
+    const latest = (await facilitatorClient.request("/api/excuses")).data[0];
+    assert.equal(latest.reason, "Corrected reason");
+    assert.deepEqual(latest.files.map((file) => file.name), ["new.pdf"]);
+    assert.equal((await secondFacilitatorClient.requestAsset(latest.files[0].url)).status, 403);
+  });
   const approvedExcuse = await facilitatorClient.request(`/api/excuses/${excuse.data.id}`, {
     method: "PATCH", body: { status: "approved" }
   });
@@ -877,6 +892,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const studentExcuses = await studentClient.request("/api/excuses");
   assert.equal(studentExcuses.data[0].status, "approved");
   assert.equal(studentExcuses.data[0].reviewer_name, "Test Facilitator");
+  assert.equal((await studentClient.request(`/api/excuses/${excuse.data.id}`, { method: "PUT", body: excuseLetter })).status, 409);
   const duplicateExcuse = await studentClient.request("/api/excuses", { method: "POST", body: excuseLetter });
   assert.equal(duplicateExcuse.status, 409);
 
@@ -999,6 +1015,74 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const mobileLogout = await mobileRequest("/api/mobile/logout", "POST");
   assert.equal(mobileLogout.status, 200);
   assert.equal((await mobileRequest("/api/mobile/bootstrap")).status, 401);
+
+  await t.test("calendar exports enforce dates, roles and section scope", async () => {
+    const range = "/api/attendance/export?start=2026-12-05&end=2026-12-05";
+    assert.equal((await studentClient.request(range)).status, 403);
+    const daily = await admin.request(range);
+    assert.equal(daily.status, 200);
+    assert.ok(daily.data.records.some((row) => row.user_id === mobileStudent.id && row.check_in === "07:45:00"));
+    const monthly = await facilitatorClient.request("/api/attendance/export?start=2026-12-01&end=2026-12-31");
+    assert.ok(monthly.data.students.length);
+    assert.ok(monthly.data.students.every((row) => row.section_name === "Section A"));
+    assert.ok(monthly.data.records.every((row) => row.user_id !== studentB.id));
+    assert.equal((await admin.request("/api/attendance/export?start=2024-01-01&end=2024-12-31")).status, 200);
+    assert.equal((await admin.request("/api/attendance/export?start=2026-02-29&end=2026-03-01")).status, 400);
+    assert.equal((await admin.request("/api/attendance/export?start=2026-12-01&end=2026-11-30")).status, 400);
+    assert.equal((await admin.request("/api/attendance/export?start=2024-01-01&end=2025-01-01")).status, 400);
+  });
+
+  await t.test("staff update attachments and students keep files across revisions", async () => {
+    const url = `/api/assignments/${activity.data.id}`;
+    const edit = new FormData();
+    edit.set("title", "Revised activity");
+    edit.set("instructions", "Read the new prompt.");
+    edit.set("removeFile", sectionActivity.files[0].id);
+    edit.set("files", new Blob(["invalid"], { type: "application/pdf" }), "bad.pdf");
+    assert.equal((await facilitatorClient.request(url, { method: "PATCH", body: edit })).status, 400);
+    assert.equal((await studentClient.requestAsset(activityFileUrl)).status, 200);
+    edit.set("files", new Blob(["%PDF-1.4\nnew prompt"], { type: "application/pdf" }), "new-prompt.pdf");
+    assert.equal((await secondFacilitatorClient.request(url, { method: "PATCH", body: edit })).status, 403);
+    assert.equal((await facilitatorClient.request(url, { method: "PATCH", body: edit })).status, 200);
+    const updated = (await studentClient.request("/api/assignments")).data.find((item) => item.id === activity.data.id);
+    assert.deepEqual(updated.files.map((file) => file.name), ["new-prompt.pdf"]);
+    const revise = new FormData();
+    revise.set("content", "Revision");
+    revise.set("files", new Blob(["%PDF-1.4\nmy work"], { type: "application/pdf" }), "revision.pdf");
+    assert.equal((await studentClient.request(url + "/submissions", { method: "POST", body: revise })).status, 200);
+    const history = async () => (await studentClient.request(url + "/history")).data;
+    const lastFile = (await history()).at(-1).files[0];
+    revise.delete("files");
+    revise.set("keepFile", updated.files[0].id);
+    assert.equal((await studentClient.request(url + "/submissions", { method: "POST", body: revise })).status, 400);
+    revise.set("keepFile", lastFile.id);
+    assert.equal((await studentClient.request(url + "/submissions", { method: "POST", body: revise })).status, 200);
+    const copies = (await history()).slice(-2).map((row) => row.files[0]);
+    assert.notEqual(copies[0].id, copies[1].id);
+    assert.equal(copies[1].name, "revision.pdf");
+    assert.equal((await studentClient.requestAsset(lastFile.url)).status, 200);
+  });
+
+  await t.test("custom programs work across rosters, schedules, transfers and reports", async () => {
+    const create = { method: "POST", body: { code: "new", name: "New program" } };
+    assert.equal((await facilitatorClient.request("/api/programs", create)).status, 403);
+    assert.equal((await admin.request("/api/programs", create)).status, 201);
+    assert.equal((await admin.request("/api/programs", create)).status, 409);
+    assert.ok((await studentClient.request("/api/programs")).data.some((program) => program.code === "NEW"));
+    const schedule = await admin.request("/api/session-schedule", { method: "PUT", body: {
+      date: sessionDate, program: "NEW", checkInStart: "07:30", onTimeUntil: "08:00", checkOutStart: "10:30", checkOutEnd: "11:00"
+    } });
+    assert.equal(schedule.status, 200, schedule.data.error);
+    assert.equal((await admin.request(`/api/attendance?date=${sessionDate}`)).data.schedules.NEW.checkOutEnd, "11:00");
+    const transfer = await createdStudentClient.request("/api/program-transfers", { method: "POST", body: { toProgram: "NEW", reason: "Moving programs" } });
+    assert.equal(transfer.status, 201, transfer.data.error);
+    const review = await admin.request(`/api/program-transfers/${transfer.data.id}`, { method: "PATCH", body: { status: "approved", remarks: "Enrollment confirmed" } });
+    assert.equal(review.status, 200, review.data.error);
+    const mine = (await createdStudentClient.request("/api/program-transfers")).data;
+    assert.equal(mine.program, "NEW");
+    assert.equal(mine.requests[0].remarks, "Enrollment confirmed");
+    assert.ok((await admin.request("/api/analytics")).data.sections.some((section) => section.programCounts.NEW === 1));
+  });
 
   for (const [role, client] of [
     ["admin", admin],

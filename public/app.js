@@ -3071,7 +3071,7 @@ async function renderRoster(main) {
     </section>` : "";
   const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
   main.innerHTML = `${heading(headingText, description)}
-    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use email addresses; passwords are managed by this app." : "Use the student's email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
+    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use email addresses; passwords are managed by this app." : "Use the student's email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-secondary btn-small" type="button" id="download-import-template" title="Excel file to fill in with students, then bring back with Import students">${icons.download}<span>Download template</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
       ${accountForm}
     </section>
     ${facilitatorPanel}
@@ -3198,6 +3198,11 @@ async function renderRoster(main) {
   bindStudentReportLinks(main);
   if (admin) bindUserManagement(main, users, sections, () => renderRoster(main));
   document.getElementById("import-students")?.addEventListener("click", () => openStudentImport(sections, () => renderRoster(main)));
+  // The student import template, also offered inside Import students.
+  document.getElementById("download-import-template")?.addEventListener("click", () => {
+    downloadBlob("NSTP-student-import-template.xlsx", buildImportTemplate(sections));
+    showToast("Template downloaded. Fill in the Students tab, then use Import students to bring it in.");
+  });
   document.querySelectorAll("[data-student-number]").forEach((button) => button.addEventListener("click", async () => {
     const value = window.prompt(`School ID number for ${button.dataset.studentName}.
 This is the number under the barcode on the school ID card. Check it carefully: once saved it cannot be edited or removed.`, "");

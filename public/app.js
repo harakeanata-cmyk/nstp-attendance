@@ -646,7 +646,7 @@ function portalNavigation() {
   return [
     ["overview", "Overview"],
     ["attendance", "Attendance"],
-    ...(admin ? [["schedule", "Session times"], ["roster", "User management"], ["sections", "Sections"]] : []),
+    ...(admin ? [["schedule", "Session times"], ["roster", "User management"], ["sections", "Sections"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
@@ -2859,7 +2859,63 @@ function centerInViewport(element, { always = false } = {}) {
   window.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
 
+// Admin: every section's student scanner, with the facilitator who granted it, and a Remove button.
+async function renderAdminScannerAccess(main, loaded = null) {
+  const data = loaded || await request("/api/scanner-permissions/all");
+  const withAccess = data.sections.filter((section) => section.permission);
+  const query = (state.scannerAccessQuery || "").toLowerCase();
+  const onlyAssigned = Boolean(state.scannerAccessOnlyAssigned);
+  const shown = data.sections.filter((section) => (!onlyAssigned || section.permission)
+    && (!query || `${section.name} ${section.facilitators.join(" ")} ${section.permission?.name || ""} ${section.permission?.email || ""}`.toLowerCase().includes(query)));
+  main.innerHTML = `${heading("Scanner access", "See which student can scan attendance in each section, and remove that access when needed.", "People")}
+    <section class="panel">
+      <div class="panel-head"><div><h2>Student scanners by section</h2><p>${withAccess.length} of ${data.sections.length} section${data.sections.length === 1 ? " has" : "s have"} a student scanner. Facilitators grant access from their own Scanner access page; each section can have one student scanner at a time.</p></div>
+        <span class="badge ${withAccess.length ? "submitted" : ""}">${withAccess.length} assigned</span></div>
+      <div class="toolbar scanner-access-toolbar">
+        <label class="search-field"><span class="sr-only">Search</span><input type="search" id="scanner-access-search" placeholder="Search sections or names" value="${escapeHtml(state.scannerAccessQuery || "")}"></label>
+        <label class="check-inline"><input type="checkbox" id="scanner-access-only" ${onlyAssigned ? "checked" : ""}> Only sections with a student scanner</label>
+      </div>
+      ${shown.length ? `<div class="table-wrap"><table class="scanner-access-table"><thead><tr><th>Section</th><th>Facilitator</th><th>Student scanner</th><th>Granted</th><th>Action</th></tr></thead><tbody>${shown.map((section) => `<tr>
+        <td data-label="Section"><div class="person">${escapeHtml(section.name)}</div><div class="cell-sub">${section.students} student${section.students === 1 ? "" : "s"}</div></td>
+        <td data-label="Facilitator">${section.facilitators.length ? section.facilitators.map(escapeHtml).join("<br>") : `<span class="subtle">No facilitator</span>`}</td>
+        <td data-label="Student scanner">${section.permission
+          ? `<div class="person">${escapeHtml(section.permission.name)}</div><div class="cell-sub">${escapeHtml(section.permission.email)}${section.permission.studentNumber ? ` · ID ${escapeHtml(section.permission.studentNumber)}` : ""}</div>`
+          : `<span class="badge not-yet">Not assigned</span>`}</td>
+        <td data-label="Granted">${section.permission ? `${escapeHtml(displayTimestamp(section.permission.grantedAt))}${section.permission.grantedBy ? `<div class="cell-sub">by ${escapeHtml(section.permission.grantedBy)}</div>` : ""}` : "—"}</td>
+        <td data-label="Action">${section.permission ? `<button class="btn btn-danger btn-small" type="button" data-remove-scanner="${section.id}">Remove</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">${data.sections.length ? "No sections match the search." : "No sections yet."}</div>`}
+    </section>`;
+  const search = document.getElementById("scanner-access-search");
+  search.addEventListener("input", () => {
+    state.scannerAccessQuery = search.value;
+    const position = search.selectionStart;
+    renderAdminScannerAccess(main, data).then(() => {
+      const again = document.getElementById("scanner-access-search");
+      again?.focus();
+      again?.setSelectionRange(position, position);
+    });
+  });
+  document.getElementById("scanner-access-only").addEventListener("change", (event) => {
+    state.scannerAccessOnlyAssigned = event.target.checked;
+    renderAdminScannerAccess(main, data);
+  });
+  main.querySelectorAll("[data-remove-scanner]").forEach((button) => button.addEventListener("click", () => {
+    const section = data.sections.find((item) => String(item.id) === button.dataset.removeScanner);
+    confirmAction({
+      title: "Remove scanner access?",
+      message: `<strong>${escapeHtml(section.permission.name)}</strong> will no longer be able to scan attendance for <strong>${escapeHtml(section.name)}</strong>. The section's facilitator can grant access again later.`,
+      confirmLabel: "Remove access",
+      onConfirm: async () => {
+        const result = await request(`/api/scanner-permissions/${encodeURIComponent(section.id)}`, { method: "DELETE" });
+        showToast(`Scanner access removed from ${result.student} (${result.section}).`);
+        await renderAdminScannerAccess(main);
+      }
+    });
+  }));
+}
+
 async function renderScannerPermissions(main) {
+  if (state.user.role === "admin") return renderAdminScannerAccess(main);
   const data = await request("/api/scanner-permissions");
   main.innerHTML = `${heading("Scanner access", "Authorize one student from your section to scan classmates' QR codes and barcodes.")}
     <section class="panel">
@@ -3471,7 +3527,7 @@ async function renderExcuses(main) {
     ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>${uploadHint}. A request does not automatically change an attendance record.</p></div></div>
       <form id="excuse-form"><div class="field-row"><label class="field">Attendance date<input name="sessionDate" type="date" max="${escapeHtml(state.today)}" required></label></div>
         <div class="field"><label>Reason</label><textarea name="reason" maxlength="2000" required></textarea></div>
-        <div class="field"><label>Excuse letter attachment</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
+        <div class="field"><label>Excuse letter attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
         <div id="excuse-message" class="form-error"></div><button class="btn btn-primary" type="submit">Submit for review</button>
       </form>
     </section>` : ""}
@@ -3535,12 +3591,13 @@ async function renderExcuses(main) {
 }
 
 const uploadLimit = location.hostname.endsWith(".vercel.app") ? 4 : 30;
-const uploadHint = `PDF, JPG or PNG · up to 3 files · ${uploadLimit === 4 ? "4 MiB total" : "10 MiB each"}`;
+const maxAttachments = 5;
+const uploadHint = `PDF, JPG or PNG · up to ${maxAttachments} files · ${uploadLimit === 4 ? "4 MiB total" : "10 MiB each"}`;
 
 async function validateUpload(body) {
   const photo = body.get("photo");
   const files = (photo ? [photo] : body.getAll("files")).filter((file) => file instanceof File && file.name);
-  if (files.length > 3) throw new Error("Select up to 3 files.");
+  if (files.length > maxAttachments) throw new Error(`Select up to ${maxAttachments} files.`);
   if (files.reduce((sum, file) => sum + file.size, 0) > uploadLimit * 1024 * 1024) {
     throw new Error(`Choose smaller files. The combined limit is ${uploadLimit} MiB.`);
   }
@@ -3558,6 +3615,67 @@ async function validateUpload(body) {
     if (!header.startsWith(signature)) throw new Error(`${file.name} doesn't match its file type. Select the original file.`);
   }
 }
+
+// Multiple attachments: choosing files again ADDS them to the ones already chosen (instead of replacing them).
+// The chosen files are listed under the box, each with a Remove button. Runs before the upload check below.
+const fileKey = (file) => `${file.name}|${file.size}|${file.lastModified}`;
+
+function renderChosenFiles(input) {
+  let list = input.parentElement.querySelector(".chosen-files");
+  if (!list) {
+    list = document.createElement("ul");
+    list.className = "chosen-files";
+    list.setAttribute("aria-label", "Chosen files");
+    // The list sits inside the field's label: clicking it should not open the file dialog again.
+    list.addEventListener("click", (event) => { if (!event.target.closest("button")) event.preventDefault(); });
+    input.after(list);
+  }
+  const files = [...input.files];
+  list.hidden = !files.length;
+  list.innerHTML = files.map((file, index) => `<li><span class="chosen-file-name">${escapeHtml(file.name)}</span><small>${formatFileSize(file.size)}</small>
+    <button type="button" class="chosen-file-remove" data-remove-chosen="${index}" aria-label="Remove ${escapeHtml(file.name)}">Remove</button></li>`).join("")
+    + (files.length ? `<li class="chosen-files-count">${files.length} of ${maxAttachments} files · choose files again to add more</li>` : "");
+}
+
+function setChosenFiles(input, files) {
+  const transfer = new DataTransfer();
+  files.forEach((file) => transfer.items.add(file));
+  input._chosenFiles = files;
+  input.files = transfer.files;
+  renderChosenFiles(input);
+}
+
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  if (!input.matches('input[type="file"][name="files"][multiple]') || input._skipMerge) return;
+  if (typeof DataTransfer !== "function") return;
+  const kept = input._chosenFiles || [];
+  const seen = new Set(kept.map(fileKey));
+  const added = [...input.files].filter((file) => !seen.has(fileKey(file)));
+  setChosenFiles(input, [...kept, ...added]);
+}, true);
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove-chosen]");
+  if (!button) return;
+  const input = button.closest(".chosen-files")?.parentElement.querySelector('input[type="file"][name="files"]');
+  if (!input) return;
+  const files = [...input.files];
+  files.splice(Number(button.dataset.removeChosen), 1);
+  setChosenFiles(input, files);
+  // Re-run the upload check on what is left.
+  input._skipMerge = true;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  input._skipMerge = false;
+  input.focus();
+});
+
+document.addEventListener("reset", (event) => {
+  event.target.querySelectorAll?.('input[type="file"][name="files"][multiple]').forEach((input) => {
+    input._chosenFiles = [];
+    setTimeout(() => renderChosenFiles(input));
+  });
+});
 
 document.addEventListener("change", async (event) => {
   const input = event.target;
@@ -4271,7 +4389,7 @@ async function renderStudentProgramTransfer(main) {
       </div>
       <p id="transfer-category-note" class="transfer-category-note hidden" role="status"></p>
       <label class="field">Reason<textarea name="reason" id="transfer-reason" rows="3" minlength="5" maxlength="500" required placeholder="Why do you want to move to this program?"></textarea><span class="field-hint"><span id="transfer-reason-count">0</span>/500</span></label>
-      <label class="field">Supporting files (optional)<input name="files" id="transfer-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple><span class="field-hint">PDF, JPG, or PNG · up to 3 files, about 4 MB in total. For example a medical certificate or a parent's letter.</span></label>
+      <label class="field">Supporting files (optional)<input name="files" id="transfer-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple><span class="field-hint">PDF, JPG, or PNG · up to ${maxAttachments} files, about 4 MB in total. For example a medical certificate or a parent's letter.</span></label>
       <div id="transfer-error" class="form-error" role="alert"></div>
       <div class="transfer-actions"><button class="btn btn-primary" type="submit">${icons.transfer}<span>Send transfer request</span></button></div>
     </form>`;
@@ -4308,7 +4426,7 @@ async function renderStudentProgramTransfer(main) {
       const values = Object.fromEntries(body);
       const files = document.getElementById("transfer-files").files;
       const errorBox = document.getElementById("transfer-error");
-      if (files.length > 3) { errorBox.textContent = "Attach up to 3 files."; return; }
+      if (files.length > maxAttachments) { errorBox.textContent = `Attach up to ${maxAttachments} files.`; return; }
       if ([...files].reduce((total, file) => total + file.size, 0) > 4 * 1024 * 1024) { errorBox.textContent = "The attachments are too large. Keep them under about 4 MB in total."; return; }
       errorBox.textContent = "";
       button.disabled = true;

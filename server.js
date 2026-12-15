@@ -487,10 +487,13 @@ const allowedUploads = new Map([
   [".jpeg", "image/jpeg"],
   [".png", "image/png"]
 ]);
+// How many files one upload may carry (attachments on assignments, submissions, excuses, transfers).
+const maxAttachments = 5;
+
 const upload = multer({
   // Attachments are kept in the database so every server instance can serve them.
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: 3 },
+  limits: { fileSize: 10 * 1024 * 1024, files: maxAttachments },
   fileFilter(req, file, callback) {
     const extension = path.extname(file.originalname).toLowerCase();
     const expectedType = allowedUploads.get(extension);
@@ -589,7 +592,7 @@ async function updateAttachments(req, kind, parentId) {
     throw new AttachmentError("The file list changed. Refresh and try again.");
   }
   const count = existing.length - remove.size + (req.files?.length || 0);
-  if (count > 3) throw new AttachmentError("Keep up to 3 attachments. Remove a file before adding another.");
+  if (count > maxAttachments) throw new AttachmentError(`Keep up to ${maxAttachments} attachments. Remove a file before adding another.`);
   if (kind === "excuse" && !count) throw new AttachmentError("Keep or upload at least one supporting file.");
   const added = await saveUploadedFiles(req.files, req.user.id);
   for (const id of remove) await db.prepare("DELETE FROM stored_files WHERE id = ?").run(id);
@@ -601,7 +604,7 @@ async function updateAttachments(req, kind, parentId) {
 async function revisionFiles(req, assignmentId) {
   const keep = fileIdsFromForm(req.body.keepFile);
   const files = [...(req.files || [])];
-  if (keep.size + files.length > 3) throw new AttachmentError("Keep up to 3 files. Uncheck an old file to replace it.");
+  if (keep.size + files.length > maxAttachments) throw new AttachmentError(`Keep up to ${maxAttachments} files. Uncheck an old file to replace it.`);
   if (!keep.size) return files;
   const previous = await db.prepare(`
     SELECT f.* FROM stored_files f JOIN submission_files sf ON sf.file_id = f.id
@@ -792,6 +795,7 @@ const auditLabels = {
   "POST /api/setup-password": "Set a password with a setup link",
   "POST /api/scanner-permissions": "Granted scanner access",
   "DELETE /api/scanner-permissions": "Revoked scanner access",
+  "DELETE /api/scanner-permissions/:sectionId": "Revoked scanner access (admin)",
   "PATCH /api/unassigned-students/:id/section": "Added a student to a section",
   "POST /api/sections": "Created a section",
   "PATCH /api/sections/:id": "Renamed a section",
@@ -1410,6 +1414,57 @@ app.delete("/api/scanner-permissions", requireAuth, async (req, res) => {
   if (!req.user.sectionId) return res.status(409).json({ error: "Ask an admin to assign your facilitator account to a section first." });
   await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ?").run(req.user.sectionId);
   res.json({ ok: true });
+});
+
+// Admin view of scanner access: every section, its facilitators, and the student (if any) allowed to scan.
+app.get("/api/scanner-permissions/all", requireAdmin, async (req, res) => {
+  const sections = await db.prepare(`
+    SELECT sections.id, sections.name,
+           scanner_permissions.student_user_id, scanner_permissions.granted_at,
+           student.full_name AS student_name, student.username AS student_username, student.student_number,
+           granter.full_name AS granted_by_name
+    FROM sections
+    LEFT JOIN scanner_permissions ON scanner_permissions.section_id = sections.id
+    LEFT JOIN users AS student ON student.id = scanner_permissions.student_user_id
+    LEFT JOIN users AS granter ON granter.id = scanner_permissions.granted_by_user_id
+    ORDER BY LOWER(sections.name)
+  `).all();
+  const facilitators = await db.prepare(`
+    SELECT section_id, full_name FROM users WHERE role = 'facilitator' AND section_id IS NOT NULL ORDER BY LOWER(full_name)
+  `).all();
+  const studentCounts = await db.prepare(`
+    SELECT section_id, COUNT(*) AS total FROM users WHERE role = 'student' AND section_id IS NOT NULL GROUP BY section_id
+  `).all();
+  res.json({
+    sections: sections.map((row) => ({
+      id: row.id,
+      name: row.name,
+      students: Number(studentCounts.find((count) => count.section_id === row.id)?.total || 0),
+      facilitators: facilitators.filter((person) => person.section_id === row.id).map((person) => person.full_name),
+      permission: row.student_user_id ? {
+        studentId: row.student_user_id,
+        name: row.student_name,
+        email: row.student_username,
+        studentNumber: row.student_number || "",
+        grantedAt: row.granted_at,
+        grantedBy: row.granted_by_name || ""
+      } : null
+    }))
+  });
+});
+
+app.delete("/api/scanner-permissions/:sectionId", requireAdmin, async (req, res) => {
+  const sectionId = Number(req.params.sectionId);
+  const permission = await db.prepare(`
+    SELECT sections.name AS section_name, users.full_name FROM scanner_permissions
+    JOIN sections ON sections.id = scanner_permissions.section_id
+    JOIN users ON users.id = scanner_permissions.student_user_id
+    WHERE scanner_permissions.section_id = ?
+  `).get(sectionId);
+  if (!permission) return res.status(404).json({ error: "No student has scanner access in this section." });
+  await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ?").run(sectionId);
+  req.audit = { details: `${permission.full_name} · ${permission.section_name}` };
+  res.json({ ok: true, student: permission.full_name, section: permission.section_name });
 });
 
 app.get("/api/today", requireAuth, async (req, res) => {
@@ -3329,7 +3384,7 @@ app.get("/api/program-transfers", requireAuth, async (req, res) => {
   res.json({ requests: await withTransferFiles(requests.map(programTransferRow)) });
 });
 
-app.post("/api/program-transfers", requireAuth, upload.array("files", 3), async (req, res) => {
+app.post("/api/program-transfers", requireAuth, upload.array("files", maxAttachments), async (req, res) => {
   if (req.user.role !== "student") return res.status(403).json({ error: "Only students can request a program transfer." });
   const student = await db.prepare("SELECT id, full_name, program, category, created_at FROM users WHERE id = ?").get(req.user.id);
   const window = programTransferWindow(student);
@@ -3794,7 +3849,7 @@ app.get("/api/assignments", requireAuth, async (req, res) => {
   }))));
 });
 
-app.post("/api/assignments", requireAuth, upload.array("files", 3), async (req, res) => {
+app.post("/api/assignments", requireAuth, upload.array("files", maxAttachments), async (req, res) => {
   if (!["admin", "facilitator"].includes(req.user.role)) {
     return res.status(403).json({ error: "Only admins and facilitators may post assignments." });
   }
@@ -3852,7 +3907,7 @@ async function findManageableAssignment(req, res) {
   return assignment;
 }
 
-app.patch("/api/assignments/:id", requireAuth, upload.array("files", 3), async (req, res) => {
+app.patch("/api/assignments/:id", requireAuth, upload.array("files", maxAttachments), async (req, res) => {
   const assignment = await findManageableAssignment(req, res);
   if (!assignment) return;
   const { title, instructions, openDate, dueDate } = req.body || {};
@@ -4014,7 +4069,7 @@ app.post("/api/assignments/:id/nas", requireAdmin, async (req, res) => {
   res.json({ ok: true, fileName, destination: nas.displayUrl, size: archive.length });
 });
 
-app.post("/api/assignments/:id/submissions", upload.array("files", 3), async (req, res) => {
+app.post("/api/assignments/:id/submissions", upload.array("files", maxAttachments), async (req, res) => {
   if (req.user.role !== "student") {
     return res.status(403).json({ error: "Only students may submit assignments." });
   }
@@ -4226,7 +4281,7 @@ app.get("/api/excuses", requireAuth, async (req, res) => {
   }))));
 });
 
-app.post("/api/excuses", upload.array("files", 3), async (req, res) => {
+app.post("/api/excuses", upload.array("files", maxAttachments), async (req, res) => {
   if (req.user.role !== "student") {
     return res.status(403).json({ error: "Only students may submit excuse letters." });
   }
@@ -4234,7 +4289,7 @@ app.post("/api/excuses", upload.array("files", 3), async (req, res) => {
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
   if (!isValidDateString(sessionDate) || sessionDate > sessionDateAndClock().date ||
       reason.length < 1 || reason.length > 2000 || !req.files?.length) {
-    return res.status(400).json({ error: "Enter a reason for a current or past date and attach 1–3 PDF, JPG, or PNG files (10 MiB each maximum)." });
+    return res.status(400).json({ error: `Enter a reason for a current or past date and attach 1–${maxAttachments} PDF, JPG, or PNG files (10 MiB each maximum).` });
   }
   const existing = await db.prepare(`
     SELECT id FROM excuse_requests
@@ -4263,7 +4318,7 @@ app.post("/api/excuses", upload.array("files", 3), async (req, res) => {
   res.status(201).json({ id: Number(result.lastInsertRowid), status: "pending" });
 });
 
-app.put("/api/excuses/:id", requireAuth, upload.array("files", 3), async (req, res) => {
+app.put("/api/excuses/:id", requireAuth, upload.array("files", maxAttachments), async (req, res) => {
   if (req.user.role !== "student") return res.status(403).json({ error: "Only students can edit their own letters." });
   const id = Number(req.params.id);
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
@@ -4332,7 +4387,7 @@ app.use((error, req, res, next) => {
     return res.status(status).json({
       error: error.code === "LIMIT_FILE_SIZE"
         ? "Attachments must be 10 MiB or smaller."
-        : "You can attach up to 3 files per upload."
+        : `You can attach up to ${maxAttachments} files per upload.`
     });
   }
   if (error.message === "Only PDF, JPG, and PNG attachments are allowed.") {

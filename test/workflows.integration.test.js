@@ -609,7 +609,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const tooManyFiles = new FormData();
   tooManyFiles.append("title", "Too many files");
   tooManyFiles.append("instructions", "This should fail.");
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < 6; index += 1) {
     tooManyFiles.append("files", new Blob(["%PDF-1.4\nfile"], { type: "application/pdf" }), `file-${index}.pdf`);
   }
   const fileCountLimit = await admin.request("/api/assignments", { method: "POST", body: tooManyFiles });

@@ -1077,7 +1077,7 @@ async function renderOverview(main) {
       .filter(Boolean)
     : [];
   const stats = role === "student" ? [
-    { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "primary" },
+    { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "session", status: student ? attendanceBadgeClass(student) : "unknown" },
     { label: "Late marks", value: student?.lates || 0, note: "3 late marks count as 1 absence", tone: "warning" },
     { label: "Absences", value: student?.absences || 0, note: student?.dropped ? "Dropped status reached" : "3 absences result in dropped status", tone: "neutral" },
     { label: "Reflections submitted", value: `${submitted}/${assignments.length}`, note: "Your assignment progress", tone: "neutral" }
@@ -1092,7 +1092,7 @@ async function renderOverview(main) {
       <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
     </section>` : heading("Overview", `Session summary for ${longDate(state.sessionDate)}`);
   main.innerHTML = `${dashboardHero}
-    <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
+    <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"${stat.status ? ` data-status="${escapeHtml(stat.status)}"` : ""}><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
         <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
@@ -2005,7 +2005,7 @@ async function renderAttendance(main) {
       : `<section class="panel form-error">Void-request review is unavailable. Restart the server to load the latest attendance API.</section>`;
   main.innerHTML = `${heading("Attendance", own ? "View your Saturday check-ins and semester standing." : "Review check-ins and semester standing for Saturday sessions.")}
     ${own ? `<section class="panel attendance-pass">
-      <div class="pass-intro"><h2>My attendance codes</h2><strong>${escapeHtml(state.user.username)}</strong>
+      <div class="pass-intro"><div class="pass-identity" aria-hidden="true"><img src="/nstp-seal.webp" width="40" height="40" alt="">NSTP Attendance</div><h2>My attendance codes</h2><strong>${escapeHtml(state.user.username)}</strong>
         <p>Show either code to authorized staff or give them your email or username.</p></div>
       <div class="code-grid">
         <div class="code-card"><strong>QR code</strong><img src="/api/qr/${encodeURIComponent(state.user.id)}" alt="Your attendance QR code"><a class="btn btn-primary btn-small" href="/api/qr/${encodeURIComponent(state.user.id)}" download="nstp-qr-${encodeURIComponent(state.user.id)}.png">${icons.download}<span>Download QR</span></a></div>
@@ -2387,13 +2387,15 @@ async function renderScanner(main) {
     isStudentScanner ? "Facilitator-authorized scanner" : isFacilitatorScanner ? "Facilitator scanner" : "Admin scanner"
   )}
     <div class="scanner-grid">
-      <section class="panel camera-panel" id="camera-panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div></div>
+      <section class="panel camera-panel" id="camera-panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div>
+          <span class="scan-mode" aria-hidden="true"><span class="mode-in">Attendance IN</span><span class="mode-out">Attendance OUT</span></span>
+        </div>
         <div class="scanner-box">
           <div id="qr-reader"></div>
           <div id="scan-target" class="scan-target" aria-hidden="true"></div>
         </div>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button><button class="btn btn-secondary" id="flip-camera" type="button" disabled title="Mirror the camera picture if it looks reversed">Flip view</button><button class="btn btn-secondary hidden" id="switch-camera" type="button" disabled title="Use another camera, for example the back camera">Switch camera</button></div>
-        <div id="scan-result" class="scan-result">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
+        <div id="scan-result" class="scan-result" role="status" aria-atomic="true">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
         ${programList.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}

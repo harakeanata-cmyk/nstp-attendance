@@ -520,6 +520,8 @@ function renderPasswordSetup(token) {
 }
 
 function renderLogin() {
+  collapsedGroups.clear();
+  compactSidebar = false;
   state.user = null;
   state.csrfToken = "";
   state.activeView = "overview";
@@ -669,16 +671,44 @@ function bottomNavigation(nav) {
   return { primary, more: nav.filter((item) => !primary.includes(item)) };
 }
 
+const collapsedGroups = new Set();
+let compactSidebar = false;
+
+function sidebarToggleLabel() {
+  return compactSidebar ? "Expand sidebar" : "Collapse sidebar";
+}
+
 function navigationMarkup(nav) {
-  const item = ([key, label]) => `<button type="button" class="nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="nav-icon" aria-hidden="true">${icons[key]}</span>${label}</button>`;
-  const top = groupedNavigation(nav)
-    .map(([label, items]) => `<div class="nav-group" role="group" aria-label="${escapeHtml(label)}">${items.map(item).join("")}</div>`)
-    .join(`<span class="nav-divider" aria-hidden="true"></span>`);
+  // Admins open the scanner from Attendance, without a separate menu entry.
+  const current = state.activeView === "scanner" && !nav.some(([key]) => key === "scanner")
+    ? "attendance" : state.activeView;
+  const item = ([key, label]) => `
+    <button type="button" class="nav-item${key === current ? " active" : ""}" data-view="${key}"
+      aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${key === current ? ` aria-current="${key === state.activeView ? "page" : "location"}"` : ""}>
+      <span class="nav-icon" aria-hidden="true">${icons[key] || icons.more}</span><span class="module-label">${escapeHtml(label)}</span>
+    </button>`;
+  const groups = groupedNavigation(nav).map(([label, items], index) => {
+    if (items.some(([key]) => key === current)) collapsedGroups.delete(label);
+    return `<div class="module-group">
+      <button type="button" class="module-heading" data-group="${escapeHtml(label)}"
+        aria-expanded="${!collapsedGroups.has(label)}" aria-controls="modules-${index}">
+        ${escapeHtml(label)}${svgIcon('<path d="m6 9 6 6 6-6"/>')}
+      </button>
+      <div id="modules-${index}" class="module-links">${items.map(item).join("")}</div>
+    </div>`;
+  }).join("");
   const { primary, more } = bottomNavigation(nav);
   const moreActive = more.some(([key]) => key === state.activeView);
   const bottomItem = ([key, label]) => `<button type="button" class="bottom-nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="bottom-nav-icon" aria-hidden="true">${icons[key]}</span><span class="bottom-nav-label">${escapeHtml(shortNavLabel(key, label))}</span></button>`;
   return {
-    top: `<nav class="topnav nav-list" aria-label="${escapeHtml(state.user.role)} workspace"><div class="topnav-track">${top}</div></nav>`,
+    sidebar: `<nav class="module-sidebar${compactSidebar ? " is-compact" : ""}" aria-label="${escapeHtml(state.user.role)} workspace">
+      <div class="sidebar-head"><span class="module-label">Modules</span>
+        <button type="button" class="sidebar-toggle" aria-label="${sidebarToggleLabel()}" title="${sidebarToggleLabel()}" aria-expanded="${!compactSidebar}" aria-controls="module-list">
+          ${svgIcon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path class="sidebar-arrow" d="m16 9-3 3 3 3"/>')}
+        </button>
+      </div>
+      <div class="module-list" id="module-list">${groups}</div>
+    </nav>`,
     bottom: `<nav class="bottom-nav" aria-label="Quick navigation">${primary.map(bottomItem).join("")}${more.length ? `<button type="button" class="bottom-nav-item ${moreActive ? "active" : ""}" data-more-open aria-haspopup="dialog" aria-expanded="false"><span class="bottom-nav-icon" aria-hidden="true">${icons.more}</span><span class="bottom-nav-label">${moreActive ? escapeHtml(shortNavLabel(state.activeView, (more.find(([key]) => key === state.activeView) || [])[1] || "More")) : "More"}</span></button>` : ""}</nav>
       ${more.length ? `<div class="more-sheet" data-more-sheet hidden><div class="more-sheet-backdrop" data-more-close></div><div class="more-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title"><div class="more-sheet-handle" aria-hidden="true"></div><div class="more-sheet-head"><h2 id="more-sheet-title">All modules</h2><button type="button" class="more-sheet-close" data-more-close aria-label="Close">${icons.close}</button></div>
         ${groupedNavigation(nav).map(([label, items]) => `<div class="more-sheet-group"><div class="more-sheet-label">${escapeHtml(label)}</div>${items.map(([key, text]) => `<button type="button" class="more-sheet-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="more-sheet-icon" aria-hidden="true">${icons[key]}</span><span>${escapeHtml(text)}</span>${key === state.activeView ? `<span class="more-sheet-current">Current</span>` : ""}</button>`).join("")}</div>`).join("")}
@@ -691,22 +721,35 @@ function shortNavLabel(key, label) {
 }
 
 function bindNavigationExtras() {
-  // Keep the open module visible when the tab row scrolls sideways, and fade the edges that hide more tabs.
-  const nav = document.querySelector(".topnav");
-  const track = nav?.querySelector(".topnav-track");
-  if (nav && track) {
-    const active = track.querySelector(".nav-item.active");
-    if (active && track.scrollWidth > track.clientWidth) {
-      track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
-    }
-    const fade = () => {
-      nav.classList.toggle("fade-start", track.scrollLeft > 4);
-      nav.classList.toggle("fade-end", track.scrollLeft + track.clientWidth < track.scrollWidth - 4);
-    };
-    track.addEventListener("scroll", fade, { passive: true });
-    window.addEventListener("resize", fade, { passive: true });
-    fade();
-  }
+  const sidebar = document.querySelector(".module-sidebar");
+  const list = sidebar.querySelector(".module-list");
+  const toggle = sidebar.querySelector(".sidebar-toggle");
+  const active = list.querySelector(".nav-item.active");
+  const revealActive = () => {
+    if (!active) return;
+    const bounds = list.getBoundingClientRect();
+    const row = active.getBoundingClientRect();
+    if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom + 8;
+    else if (row.top < bounds.top) list.scrollTop -= bounds.top - row.top + 8;
+  };
+  const setExpanded = (heading, expanded) => {
+    heading.setAttribute("aria-expanded", String(expanded));
+    if (expanded) collapsedGroups.delete(heading.dataset.group);
+    else collapsedGroups.add(heading.dataset.group);
+  };
+  list.querySelectorAll(".module-heading").forEach((heading) => {
+    heading.addEventListener("click", () => setExpanded(heading, collapsedGroups.has(heading.dataset.group)));
+  });
+  toggle.addEventListener("click", () => {
+    compactSidebar = sidebar.classList.toggle("is-compact");
+    toggle.title = sidebarToggleLabel();
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-expanded", String(!compactSidebar));
+    if (!compactSidebar && active) setExpanded(active.closest(".module-group").querySelector(".module-heading"), true);
+    revealActive();
+  });
+  revealActive();
+
   const sheet = document.querySelector("[data-more-sheet]");
   const opener = document.querySelector("[data-more-open]");
   if (sheet && opener) {
@@ -757,12 +800,14 @@ async function renderPortal() {
       <div class="brand"><img class="brand-logo" src="/nstp-seal.webp" alt="NSTP logo"><div><div class="brand-title">NSTP Attendance</div><div class="brand-caption">Notre Dame of Marbel University</div></div></div>
       <div class="account">${themeToggleMarkup()}<div><div class="account-name">${escapeHtml(state.user.fullName)}</div><div class="role-pill">${escapeHtml(state.user.role)}</div></div><button id="logout" class="btn btn-secondary btn-small" aria-label="Sign out">${icons.logout}<span>Sign out</span></button></div>
       </div>
-      ${navMarkup.top}
     </header>
     ${state.user.role === "student" && !state.user.sectionId ? `<div class="section-assignment-banner">Your account does not have a section yet. Contact an NSTP facilitator or administrator to have one assigned.</div>` : ""}
-    <div class="layout">
-      ${schoolYearBarMarkup()}
-      <div class="main-stage is-loading"><section id="main-content" class="main-content"></section>${viewSkeletonMarkup()}</div>
+    <div class="workspace">
+      ${navMarkup.sidebar}
+      <div class="layout">
+        ${schoolYearBarMarkup()}
+        <div class="main-stage is-loading"><section id="main-content" class="main-content"></section>${viewSkeletonMarkup()}</div>
+      </div>
     </div>
     <div id="student-report-modal-root"></div>
     ${navMarkup.bottom}`;

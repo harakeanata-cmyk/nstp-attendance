@@ -419,10 +419,9 @@ async function boot() {
     state.csrfToken = data.csrfToken;
     state.timeZone = data.timeZone;
     setProgramList(data.programs);
-    const requestedView = normalizePortalView(window.location.hash.slice(1));
-    const availableViews = availablePortalViews();
-    const defaultView = requestedView ? "overview" : "attendance";
-    state.activeView = availableViews.includes(requestedView) ? requestedView : defaultView;
+    // Start every sign-in on Overview. Refreshes can restore an authorized module.
+    const requestedView = signInPending ? "overview" : normalizePortalView(window.location.hash.slice(1));
+    state.activeView = availablePortalViews().includes(requestedView) ? requestedView : "overview";
     window.history.replaceState(
       { view: state.activeView },
       "",

@@ -5120,23 +5120,192 @@ async function readStudentFile(file) {
   return studentRowsFromTable(parseCsvText(text));
 }
 
+// Columns of the "Type in a table" grid in Import students (the template's order, without Password).
+const importGridFields = [
+  { key: "lastName", label: "Last name *" },
+  { key: "firstName", label: "First name *" },
+  { key: "middleName", label: "Middle name" },
+  { key: "suffix", label: "Suffix" },
+  { key: "email", label: "Email *" },
+  { key: "program", label: "Program", options: programList },
+  { key: "category", label: "Category", options: studentCategoryNames },
+  { key: "section", label: "Section", options: [] },
+  { key: "studentNumber", label: "School ID" },
+  { key: "course", label: "Course" },
+  { key: "yearLevel", label: "Year", options: ["1", "2", "3", "4", "5", "6"] }
+];
+
+// ---------- Student import template (Excel) ----------
+// A ready-to-fill workbook: "Students" (the sheet that is imported, with drop-down lists),
+// "How to fill in", "Example", and a hidden "Lists" sheet that feeds the drop-downs.
+const importTemplateColumns = [
+  { title: "Last name *", width: 18, prompt: "Required. Family name, e.g. Dela Cruz." },
+  { title: "First name *", width: 18, prompt: "Required. Given name(s), e.g. Juan Miguel." },
+  { title: "Middle name", width: 16, prompt: "Optional. Full middle name or initial." },
+  { title: "Suffix", width: 9, prompt: "Optional. e.g. Jr., Sr., III." },
+  { title: "Email *", width: 30, prompt: "Required. The student's institutional email. It becomes their sign-in." },
+  { title: "Program", width: 11, prompt: "Choose CWTS, LTS, or ROTC. Empty uses the program chosen on the import screen." },
+  { title: "Category", width: 17, prompt: "Optional. Sports (CWTS or ROTC), Catechism (LTS), Socio-cultural or Working student (CWTS)." },
+  { title: "Section", width: 18, prompt: "Choose the section. Empty uses the section chosen on the import screen." },
+  { title: "School ID", width: 14, prompt: "Optional. The number under the ID card barcode. Cannot be changed after it is saved." },
+  { title: "Course", width: 12, prompt: "Optional. e.g. BSN, BSED-MATH." },
+  { title: "Year", width: 7, prompt: "Optional. Year level 1 to 6." },
+  { title: "Password", width: 16, prompt: "Optional. Leave empty and a password is generated for you to download after the import." }
+];
+
+function buildImportTemplate(sections) {
+  const blankRows = 300;
+  const lastRow = blankRows + 1;
+  const sectionNames = sections.map((section) => section.name);
+  const cell = (ref, value, style) => value === "" || value === undefined
+    ? `<c r="${ref}" s="${style}"/>`
+    : `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xmlText(value)}</t></is></c>`;
+  const row = (index, values, style, height) => `<row r="${index}"${height ? ` ht="${height}" customHeight="1"` : ""}>${values.map((value, column) => cell(`${columnLetter(column)}${index}`, value, typeof style === "function" ? style(column) : style)).join("")}</row>`;
+  const cols = (widths) => `<cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("")}</cols>`;
+  const sheet = (body, { frozen = 0, widths, extra = "", tab = "" } = {}) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+${tab ? `<sheetPr><tabColor rgb="${tab}"/></sheetPr>` : ""}<sheetViews><sheetView workbookViewId="0"${frozen ? "" : ""}>${frozen ? `<pane ySplit="${frozen}" topLeftCell="A${frozen + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>` : ""}</sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="18"/>${cols(widths)}<sheetData>${body}</sheetData>${extra}
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup orientation="landscape"/>
+</worksheet>`;
+  const headerStyle = (column) => importTemplateColumns[column].title.endsWith("*") ? 1 : 2;
+  const titles = importTemplateColumns.map((column) => column.title);
+  // Students: header, then empty bordered rows to type in.
+  const studentRows = [row(1, titles, headerStyle, 32)];
+  for (let index = 2; index <= lastRow; index += 1) studentRows.push(row(index, titles.map(() => ""), 3));
+  const listFormula = (values) => `"${values.join(",")}"`;
+  const validation = (column, rule, title) => {
+    const range = `${column}2:${column}${lastRow}`;
+    const meta = importTemplateColumns[column.charCodeAt(0) - 65];
+    return `<dataValidation ${rule} allowBlank="1" showInputMessage="1" showErrorMessage="1" errorTitle="${xmlText(title)}" error="${xmlText(meta.prompt)}" promptTitle="${xmlText(meta.title.replace(" *", ""))}" prompt="${xmlText(meta.prompt)}" sqref="${range}">`;
+  };
+  const prompts = ["A", "B", "C", "D", "I", "J", "L"].map((column) => {
+    const meta = importTemplateColumns[column.charCodeAt(0) - 65];
+    return `<dataValidation allowBlank="1" showInputMessage="1" promptTitle="${xmlText(meta.title.replace(" *", ""))}" prompt="${xmlText(meta.prompt)}" sqref="${column}2:${column}${lastRow}"/>`;
+  });
+  const validations = [
+    ...prompts,
+    `${validation("E", 'type="custom"', "Check the email")}<formula1>ISNUMBER(SEARCH("@",E2))</formula1></dataValidation>`,
+    `${validation("F", 'type="list"', "Choose a program")}<formula1>${xmlText(listFormula(programList))}</formula1></dataValidation>`,
+    `${validation("G", 'type="list"', "Choose a category")}<formula1>${xmlText(listFormula(studentCategoryNames))}</formula1></dataValidation>`,
+    ...(sectionNames.length ? [`${validation("H", 'type="list"', "Choose a section")}<formula1>Lists!$A$2:$A$${sectionNames.length + 1}</formula1></dataValidation>`] : []),
+    `${validation("K", 'type="whole" operator="between"', "Year level")}<formula1>1</formula1><formula2>6</formula2></dataValidation>`
+  ];
+  const studentsSheet = sheet(studentRows.join(""), {
+    frozen: 1,
+    widths: importTemplateColumns.map((column) => column.width),
+    tab: "FF1F5C43",
+    extra: `<autoFilter ref="A1:L1"/><dataValidations count="${validations.length}">${validations.join("")}</dataValidations>`
+  });
+  // How to fill in.
+  const steps = [
+    ["NSTP Attendance — Student import template", 4],
+    ["", 0],
+    ["How to use this template", 5],
+    ["1. Type one student per row in the Students sheet (the first tab). Do not change or move the green heading row.", 7],
+    ["2. Last name, First name, and Email are required (marked *). Everything else is optional.", 7],
+    ["3. Program, Category, Section, and Year have drop-down lists: click the cell and choose from the arrow.", 7],
+    ["4. Empty Program or Section: the import screen lets you choose one for those rows.", 7],
+    ["5. Leave Password empty to have one generated. After the import, download the password list and give each student theirs privately.", 7],
+    ["6. Save the file as .xlsx (Excel Workbook). In NSTP Attendance open User management → Import students and choose the file.", 7],
+    ["7. Check the preview: rows with problems are shown in red and are not imported until fixed. Nothing is saved until you press Import.", 7],
+    ["", 0],
+    ["Rules", 5],
+    [`Program: ${programList.join(", ")}.`, 7],
+    [`Category: ${studentCategoryList.map((item) => `${item.name} (${item.programs.join(" or ")})`).join("; ")}.`, 7],
+    ["Email: each student needs a different email. A student whose email already has an account is skipped, not changed.", 7],
+    ["School ID: the number under the barcode on the school ID card. Each number belongs to one student and cannot be edited once saved.", 7],
+    ["Year: a whole number from 1 to 6.", 7],
+    [`Sections when this template was downloaded: ${sectionNames.length ? sectionNames.join(", ") : "none yet"}.`, 7],
+    ["", 0],
+    ["See the Example tab for filled-in rows. Up to 1,000 students per file.", 6]
+  ];
+  const howSheet = sheet(steps.map(([text, style], index) => text ? row(index + 1, [text], style, style === 4 ? 26 : style === 7 ? 30 : undefined) : `<row r="${index + 1}"/>`).join(""), { widths: [120], tab: "FFB7791F" });
+  // Example.
+  const exampleSection = sectionNames[0] || "SECTION A";
+  const examples = [
+    ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", "Working student", exampleSection, "2023660", "BSN", "1", ""],
+    ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", "Catechism", exampleSection, "2023661", "BSCE", "1", ""],
+    ["Santos", "Paolo", "Garcia", "", "paolo.santos@school.edu", "ROTC", "Sports", exampleSection, "2023662", "BSCRIM", "1", ""],
+    ["Lim", "Angela", "", "", "angela.lim@school.edu", "CWTS", "", exampleSection, "", "BSED", "2", ""]
+  ];
+  const exampleSheet = sheet([row(1, titles, headerStyle, 32), ...examples.map((values, index) => row(index + 2, values, 8))].join(""), {
+    frozen: 1, widths: importTemplateColumns.map((column) => column.width), tab: "FF8A9A92"
+  });
+  // Lists (hidden): sections for the Section drop-down.
+  const listsSheet = sheet([row(1, ["Sections"], 5), ...sectionNames.map((name, index) => row(index + 2, [name], 0))].join(""), { widths: [30] });
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF1F5C43"/><name val="Calibri"/></font><font><b/><sz val="12"/><color rgb="FF1F5C43"/><name val="Calibri"/></font><font><i/><sz val="11"/><color rgb="FF5F6B65"/><name val="Calibri"/></font></fonts>
+<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F5C43"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF4E8A6C"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF4F8F5"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFC9D3CD"/></left><right style="thin"><color rgb="FFC9D3CD"/></right><top style="thin"><color rgb="FFC9D3CD"/></top><bottom style="thin"><color rgb="FFC9D3CD"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="9">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="49" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+<xf numFmtId="49" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+  const sheetNames = ["Students", "How to fill in", "Example", "Lists"];
+  return zipFiles([
+    { name: "[Content_Types].xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheetNames.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
+    { name: "_rels/.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: "xl/workbook.xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheetNames.map((name, index) => `<sheet name="${name}" sheetId="${index + 1}"${name === "Lists" ? ' state="hidden"' : ""} r:id="rId${index + 1}"/>`).join("")}</sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Students!$A$1:$L$1</definedName></definedNames></workbook>` },
+    { name: "xl/_rels/workbook.xml.rels", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheetNames.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}<Relationship Id="rId${sheetNames.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: "xl/styles.xml", data: styles },
+    { name: "xl/worksheets/sheet1.xml", data: studentsSheet },
+    { name: "xl/worksheets/sheet2.xml", data: howSheet },
+    { name: "xl/worksheets/sheet3.xml", data: exampleSheet },
+    { name: "xl/worksheets/sheet4.xml", data: listsSheet }
+  ]);
+}
+
 function openStudentImport(sections, onDone) {
   const root = document.createElement("div");
   root.className = "modal-backdrop";
   root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
+    <div class="import-tabs" role="tablist" aria-label="How to add students">
+      <button type="button" role="tab" class="import-tab is-active" aria-selected="true" data-import-mode="file">Upload a file</button>
+      <button type="button" role="tab" class="import-tab" aria-selected="false" data-import-mode="type">Type in a table</button>
+    </div>
+    <div data-import-panel="file">
+    <div class="import-template-card">
+      <span class="import-template-icon" aria-hidden="true">${icons.download}</span>
+      <div class="import-template-text"><strong>1. Download the template</strong><p>An Excel file with the right columns, drop-down lists for program, category, section, and year, a How to fill in tab, and an Example tab. Fill in the Students tab, save, then choose the file below.</p></div>
+      <div class="import-template-actions"><button class="btn btn-primary btn-small" type="button" data-import-template>${icons.download}<span>Download Excel template</span></button><button class="link-button import-csv-link" type="button" data-import-template-csv>CSV version</button></div>
+    </div>
     <details class="import-help"><summary>Which columns does the file need?</summary>
       <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (${programList.join(", ")}), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS. Sports is for CWTS or ROTC only.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
       <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
-      <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>
     </details>
     <div class="field-row" data-import-file-row>
-      <label class="field">Student file or attendance sheet (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>
-      <label class="field" data-import-section-field>Section for rows without one<select data-import-section><option value="">None: the file has a Section column</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
+      <label class="field">2. Choose the filled-in file or an attendance sheet (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>
+    </div>
+    </div>
+    <div data-import-panel="type" hidden>
+      <p class="subtle import-grid-help">Type one student per row. Required: <strong>Last name, First name, Email</strong>. You can also copy rows from Excel (same column order as the template) and paste them into any cell. Passwords are generated and can be downloaded after the import.</p>
+      <div class="table-wrap import-grid-wrap"><table class="import-grid"><thead><tr><th>#</th>${importGridFields.map((field) => `<th>${escapeHtml(field.label)}</th>`).join("")}<th><span class="sr-only">Remove</span></th></tr></thead><tbody data-import-grid></tbody></table></div>
+      <div class="import-grid-actions"><button class="btn btn-secondary btn-small" type="button" data-grid-add>Add 5 rows</button><button class="btn btn-secondary btn-small" type="button" data-grid-clear>Clear all</button><span class="subtle" data-grid-count></span><button class="btn btn-primary" type="button" data-grid-check>Check rows</button></div>
     </div>
     <div class="field-row">
+      <label class="field" data-import-section-field>Section for rows without one<select data-import-section><option value="">None: use the Section in each row</option>${sections.map((section) => `<option value="${escapeHtml(section.name)}">${escapeHtml(section.name)}</option>`).join("")}</select></label>
+    </div>
       <label class="field"><span data-import-program-label>Program for rows without one</span><select data-import-program>${programOptions()}</select></label>
+    </div>
+    <div class="field-row">
       <label class="checkbox-line import-create-sections"><input type="checkbox" data-import-create-sections> Create sections from the file that do not exist yet</label>
     </div>
     <div class="form-error" role="alert" data-import-error></div>
@@ -5162,7 +5331,11 @@ function openStudentImport(sections, onDone) {
   root.addEventListener("click", (event) => {
     if (event.target === root || event.target.closest("[data-close-import]")) close();
   });
-  root.querySelector("[data-import-template]").addEventListener("click", () => downloadCsv("student-import-template.csv", [
+  root.querySelector("[data-import-template]").addEventListener("click", () => {
+    downloadBlob("NSTP-student-import-template.xlsx", buildImportTemplate(sections));
+    showToast("Template downloaded. Fill in the Students tab, save it, then choose it here.");
+  });
+  root.querySelector("[data-import-template-csv]").addEventListener("click", () => downloadCsv("student-import-template.csv", [
     ["Last name", "First name", "Middle name", "Suffix", "Email", "Program", "Category", "Section", "School ID", "Course", "Year", "Password"],
     ["Dela Cruz", "Juan", "Santos", "Jr.", "juan.delacruz@school.edu", "CWTS", "Working student", sections[0]?.name || "Section A", "2023660", "BSN", "1", ""],
     ["Reyes", "Maria", "", "", "maria.reyes@school.edu", "LTS", "Catechism", sections[0]?.name || "Section A", "2023661", "BSCE", "1", ""],
@@ -5234,7 +5407,7 @@ function openStudentImport(sections, onDone) {
       finished = true;
       const generated = data.sheets.flatMap((sheet) => sheet.rows.filter((row) => row.generatedPassword).map((row) => ({ ...row, section: sheet.section })));
       const { matched, created, attendance, facilitators, problems } = data.summary;
-      root.querySelectorAll(".field-row, .import-help").forEach((element) => element.classList.add("hidden"));
+      root.querySelectorAll(".field-row, .import-help, .import-tabs, [data-import-panel]").forEach((element) => element.classList.add("hidden"));
       preview.innerHTML = `<div class="import-done"><strong>Attendance sheet import finished.</strong> ${matched} student${matched === 1 ? "" : "s"} updated, ${created} created, ${attendance} with times recorded, ${facilitators} facilitator${facilitators === 1 ? "" : "s"} assigned.${problems ? ` ${problems} row${problems === 1 ? "" : "s"} with problems ${problems === 1 ? "was" : "were"} left out.` : ""}</div>
         ${generated.length ? `<p class="subtle">${generated.length} new student${generated.length === 1 ? "" : "s"} received a generated password. Download the list now and share each password privately: it is not shown again.</p><button class="btn btn-primary btn-small" type="button" data-import-passwords>Download passwords (CSV)</button>` : ""}
         ${sheetTables(data, generated.length > 0)}
@@ -5279,7 +5452,7 @@ function openStudentImport(sections, onDone) {
       const created = data.results.filter((item) => item.status === "created");
       const generated = created.filter((item) => item.generatedPassword);
       const { skipped, errors } = data.summary;
-      root.querySelectorAll(".field-row, .import-help").forEach((element) => element.classList.add("hidden"));
+      root.querySelectorAll(".field-row, .import-help, .import-tabs, [data-import-panel]").forEach((element) => element.classList.add("hidden"));
       preview.innerHTML = `<div class="import-done"><strong>Imported ${created.length} student${created.length === 1 ? "" : "s"}.</strong> ${skipped ? `${skipped} skipped because they already exist. ` : ""}${errors ? `${errors} row${errors === 1 ? "" : "s"} with problems ${errors === 1 ? "was" : "were"} not imported.` : ""}</div>
         ${generated.length ? `<p class="subtle">${generated.length} student${generated.length === 1 ? "" : "s"} received a generated password. Download the list now and share each password privately: it is not shown again.</p><button class="btn btn-primary btn-small" type="button" data-import-passwords>Download passwords (CSV)</button>` : ""}
         ${resultTable(data.results, generated.length > 0)}
@@ -5295,6 +5468,109 @@ function openStudentImport(sections, onDone) {
       button.textContent = "Try the import again";
     }
   };
+  // "Type in a table": a small spreadsheet in the window. Rows become students for the same preview and import.
+  const grid = root.querySelector("[data-import-grid]");
+  const sectionChoices = sections.map((section) => section.name);
+  const gridInput = (field, value = "") => {
+    const label = `aria-label="${escapeHtml(field.label.replace(" *", ""))}"`;
+    if (field.options) {
+      const options = field.key === "section" ? sectionChoices : field.options;
+      return `<select data-field="${field.key}" ${label}><option value="">${field.key === "section" ? "Default" : "—"}</option>${options.map((option) => `<option value="${escapeHtml(option)}" ${String(option).toLowerCase() === String(value).toLowerCase() ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
+    }
+    return `<input data-field="${field.key}" ${label} value="${escapeHtml(value)}" ${field.key === "email" ? 'type="email" inputmode="email"' : ""} autocomplete="off" spellcheck="false">`;
+  };
+  function gridStudents() {
+    return [...grid.rows].map((row, index) => {
+      const item = { line: index + 1 };
+      row.querySelectorAll("[data-field]").forEach((control) => { item[control.dataset.field] = control.value.trim(); });
+      return item;
+    }).filter((item) => importGridFields.some((field) => item[field.key]));
+  }
+  const renumber = () => {
+    [...grid.rows].forEach((row, index) => { row.cells[0].textContent = String(index + 1); });
+    const filled = gridStudents().length;
+    root.querySelector("[data-grid-count]").textContent = `${filled} student${filled === 1 ? "" : "s"} typed`;
+  };
+  const addGridRows = (count) => {
+    for (let index = 0; index < count; index += 1) {
+      const row = document.createElement("tr");
+      row.innerHTML = `<td class="import-grid-number"></td>${importGridFields.map((field) => `<td>${gridInput(field)}</td>`).join("")}<td><button type="button" class="link-button" data-grid-remove aria-label="Remove this row">Remove</button></td>`;
+      grid.appendChild(row);
+    }
+    labelTableCells(root);
+    renumber();
+  };
+  grid.addEventListener("input", renumber);
+  grid.addEventListener("change", renumber);
+  grid.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-grid-remove]")) return;
+    event.target.closest("tr").remove();
+    if (!grid.rows.length) addGridRows(1);
+    renumber();
+  });
+  // Paste rows copied from Excel or Google Sheets: tab-separated cells, one line per row.
+  grid.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text/plain") || "";
+    if (!/[\t\n]/.test(text.trim())) return;
+    event.preventDefault();
+    let lines = text.replace(/\r/g, "").split("\n").filter((line) => line.trim());
+    if (/last\s*name|e-?mail/i.test(lines[0] || "")) lines = lines.slice(1);
+    const startRow = event.target.closest("tr").sectionRowIndex;
+    const startColumn = Math.max(0, importGridFields.findIndex((field) => field.key === event.target.dataset.field));
+    const needed = startRow + lines.length - grid.rows.length;
+    if (needed > 0) addGridRows(needed);
+    lines.forEach((line, lineIndex) => {
+      line.split("\t").forEach((value, cellIndex) => {
+        const field = importGridFields[startColumn + cellIndex];
+        if (!field) return;
+        const control = grid.rows[startRow + lineIndex].querySelector(`[data-field="${field.key}"]`);
+        if (control.tagName === "SELECT") {
+          const match = [...control.options].find((option) => option.value.toLowerCase() === value.trim().toLowerCase());
+          control.value = match ? match.value : "";
+        } else control.value = value.trim();
+      });
+    });
+    renumber();
+    showToast(`Pasted ${lines.length} row${lines.length === 1 ? "" : "s"}.`);
+  });
+  root.querySelector("[data-grid-add]").addEventListener("click", () => {
+    addGridRows(5);
+    grid.rows[grid.rows.length - 5]?.querySelector("input")?.focus();
+  });
+  root.querySelector("[data-grid-clear]").addEventListener("click", () => {
+    grid.innerHTML = "";
+    addGridRows(5);
+    students = [];
+    preview.innerHTML = "";
+  });
+  root.querySelector("[data-grid-check]").addEventListener("click", async () => {
+    errorBox.textContent = "";
+    sheets = [];
+    setSheetMode(false);
+    students = gridStudents().map((item) => ({ password: "", ...item }));
+    if (!students.length) {
+      preview.innerHTML = "";
+      errorBox.textContent = "Type at least one student (Last name, First name, and Email).";
+      return;
+    }
+    await runPreview();
+  });
+  addGridRows(5);
+  root.querySelectorAll("[data-import-mode]").forEach((tab) => tab.addEventListener("click", () => {
+    const mode = tab.dataset.importMode;
+    root.querySelectorAll("[data-import-mode]").forEach((other) => {
+      other.classList.toggle("is-active", other === tab);
+      other.setAttribute("aria-selected", String(other === tab));
+    });
+    root.querySelectorAll("[data-import-panel]").forEach((panel) => { panel.hidden = panel.dataset.importPanel !== mode; });
+    students = [];
+    sheets = [];
+    setSheetMode(false);
+    preview.innerHTML = "";
+    errorBox.textContent = "";
+    if (mode === "file") root.querySelector("[data-import-file]").value = "";
+    (mode === "type" ? grid.querySelector("input") : root.querySelector("[data-import-template]")).focus();
+  }));
   root.querySelector("[data-import-file]").addEventListener("change", async (event) => {
     const file = event.currentTarget.files[0];
     students = [];

@@ -2202,3 +2202,35 @@ body:has(.modal-backdrop:not([hidden])) { overflow: hidden; }
 /* Admin Scanner access */
 .scanner-access-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-bottom: 14px; }
 .check-inline { display: inline-flex; align-items: center; gap: 8px; color: var(--text-soft); font-size: 13px; font-weight: 600; cursor: pointer; }
+
+/* Import students: Upload a file / Type in a table, the template card, and the typing grid. */
+.import-tabs { display: inline-flex; gap: 4px; margin: 4px 0 14px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-soft); }
+.import-tab { min-height: 34px; padding: 6px 14px; border: 0; border-radius: 8px; color: var(--text-soft); background: transparent; font-size: 13px; font-weight: 700; cursor: pointer; }
+.import-tab.is-active { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0b1a1214; }
+.import-template-card { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--green) 30%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--green) 6%, var(--paper)); }
+.import-template-icon { display: grid; width: 40px; height: 40px; flex: none; place-items: center; border-radius: 10px; color: var(--green); background: var(--green-light); }
+.import-template-icon svg { width: 20px; height: 20px; }
+.import-template-text { min-width: 0; flex: 1; }
+.import-template-text strong { font-size: 14px; }
+.import-template-text p { margin: 3px 0 0; color: var(--text-soft); font-size: 13px; line-height: 1.5; }
+.import-template-actions { display: grid; flex: none; justify-items: center; gap: 6px; }
+.import-csv-link { color: var(--green); font-size: 12px; font-weight: 600; }
+.import-grid-help { margin: 0 0 10px; }
+.import-grid-wrap { max-height: 46vh; overflow: auto; }
+.import-grid { min-width: 1180px; }
+.import-grid th { position: sticky; z-index: 1; top: 0; white-space: nowrap; }
+.import-grid td { padding: 4px; }
+.import-grid td.import-grid-number { width: 34px; color: var(--muted); font-size: 12px; text-align: center; }
+.import-grid :is(input, select) { width: 100%; min-width: 92px; min-height: 34px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--paper); font-size: 13px; }
+.import-grid input[data-field="email"] { min-width: 200px; }
+.import-grid :is(input, select):focus { border-color: var(--green); outline: none; box-shadow: 0 0 0 3px #245c4320; }
+.import-grid .link-button { font-size: 12px; }
+.import-grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 14px; }
+.import-grid-actions [data-grid-count] { margin-right: auto; }
+@media (max-width: 640px) {
+  .import-template-card { flex-wrap: wrap; }
+  .import-template-actions { width: 100%; justify-items: start; }
+  .import-grid { min-width: 0; }
+  .import-grid-wrap { max-height: none; }
+  .import-grid th { position: static; }
+}

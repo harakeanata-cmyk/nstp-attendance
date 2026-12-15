@@ -107,7 +107,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--canvas); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; transition: background-color .45s ease; }
+body { margin: 0; min-height: 100vh; background: var(--canvas); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; transition: background-color .45s ease; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 .app-shell { min-height: 100vh; }
@@ -309,7 +309,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .scanner-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(250px, .9fr); gap: 16px; }
 .scanner-box {
   position: relative;
-  min-height: 300px;
+  height: clamp(240px, 40vh, 360px);
   overflow: hidden;
   border-radius: 12px;
   background: #102d29;
@@ -387,8 +387,11 @@ tbody tr:last-child td { border-bottom: 0; }
   .camera-panel .panel-head > div { flex-basis: 100%; }
   .camera-panel .panel-head .scan-mode { padding: 4px 9px; font-size: 13px; }
 }
-#qr-reader { position: relative; z-index: 1; width: 100%; min-height: 300px; }
-#qr-reader video { width: 100%; max-height: 360px; border-radius: 8px; object-fit: cover; }
+.camera-frame { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); }
+#qr-reader { position: relative; z-index: 1; width: 100%; height: 100%; }
+/* The portal draws the scan area and success flash in the same frame. */
+#qr-reader #qr-shaded-region { display: none; }
+#qr-reader video { width: 100%; border-radius: 8px; }
 .scan-target { position: absolute; z-index: 2; top: 50%; left: 50%; width: var(--qr-target-size, min(72%, 240px)); height: var(--qr-target-height, auto); aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #f3fff7; border-radius: 12px; box-shadow: 0 0 0 9999px #07120c35; pointer-events: none; transition: border-color .15s ease, box-shadow .15s ease; }
 .scan-target[style*="--qr-target-height"] { aspect-ratio: auto; }
 .school-id { font-variant-numeric: tabular-nums; margin-right: 6px; }
@@ -1561,8 +1564,7 @@ body.modal-open { overflow: hidden; }
 /* Scanner on phones: the camera is sized to the screen so the camera, its buttons, and the scan result fit together. */
 @media (max-width: 760px) {
   .camera-panel .panel-head { margin-bottom: 10px; }
-  .camera-panel .scanner-box, .camera-panel #qr-reader { min-height: min(300px, 38vh); min-height: min(300px, 38dvh); }
-  .camera-panel #qr-reader video { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); }
+  .scanner-box { height: clamp(180px, min(68vw, 37dvh), 300px); }
   .camera-panel .scan-result { margin-top: 10px; }
 }
 .assignment-top > .badge { flex: none; align-self: flex-start; }
@@ -1618,7 +1620,7 @@ a.facilitator-email { color: var(--green); font-size: 13px; overflow-wrap: anywh
 .brand-caption { letter-spacing: .01em; }
 .brand-caption, .role-pill { color: #bfe3d8; }
 .brand-logo { box-shadow: 0 0 0 2px #ffffff30; }
-.account-name { max-width: 30vw; overflow-wrap: anywhere; }
+.account-name { max-width: 30vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .account { gap: 18px; }
 .account .theme-toggle, #logout {
   min-height: 36px;
@@ -1886,10 +1888,11 @@ a.facilitator-email { color: var(--green); font-size: 13px; overflow-wrap: anywh
   .panel-head > .audit-search { min-width: 0; max-width: 100%; }
   .audit-search .search-field, .audit-search input { min-width: 0; }
 }
-/* Let long module names use the second line on narrow phones. */
+/* Share spare space between labels, leaving more room for Assignments. */
 @media (max-width: 420px) {
-  .bottom-nav { padding-inline: 3px; }
-  .bottom-nav-item { padding-inline: 0; font-size: 10px; }
+  .bottom-nav { display: flex; padding-inline: 3px; }
+  .bottom-nav-item { flex: 1 1 auto; min-width: 44px; padding-inline: 0; font-size: 10px; }
+  .bottom-nav-icon { width: 34px; }
   .bottom-nav-label { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
 }
 /* A single facilitator can use the full row, including space for contact details. */
@@ -1923,7 +1926,7 @@ html:has(.topbar) { scroll-padding-block: 82px 16px; }
   .main-content .panel-head > .btn, .main-content .toolbar .btn,
   .modal-actions .btn, .main-content .submission-tabs .btn, .school-year-bar select,
   .main-content .saturday-step, .main-content .date-input { min-height: 44px; }
-  .main-content .saturday-step { width: 40px; }
+  .main-content .saturday-step { width: 44px; }
   .main-content .btn, .modal .btn { max-width: 100%; overflow-wrap: anywhere; }
   .main-content .field :is(input, select, textarea), .modal .field :is(input, select, textarea) {
     min-width: 0;
@@ -1933,7 +1936,7 @@ html:has(.topbar) { scroll-padding-block: 82px 16px; }
   .analytics-actions, .panel-actions, .program-actions { flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
-  .main-content .table-wrap .row-actions .btn { min-height: 40px; }
+  .main-content .table-wrap .row-actions .btn { min-height: 44px; }
   .main-content .submission-tabs { display: flex; }
   .submission-tabs .btn { flex: 1 1 auto; }
   .panel, .modal, .assignment-card { overflow-wrap: anywhere; }
@@ -2040,4 +2043,148 @@ body:has(.file-preview[open]) { overflow: hidden; }
   .scanner-clock strong { font-size: 16px; }
   .table-wrap td.transfer-remarks { max-width: none; min-width: 0; }
   .file-preview { padding: 14px; }
+}
+
+/* Keep forms and previews within the visible area, including in landscape. */
+.modal-backdrop {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  max-height: 100dvh;
+  padding-block: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-bottom));
+  padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+}
+.modal-backdrop .modal { min-width: 0; max-height: 100%; overflow-wrap: anywhere; }
+body:has(.modal-backdrop:not([hidden])) { overflow: hidden; }
+.preview-body { grid-template-columns: minmax(0, 1fr); }
+.file-preview {
+  max-width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - 24px);
+  overscroll-behavior: contain;
+}
+.panel, .field, .field-row > *, .assignment-top > *, .toolbar, .accounts-tools > * { min-width: 0; }
+.panel-head, .file-choices > div { flex-wrap: wrap; }
+.field :is(input, select, textarea) { max-width: 100%; }
+.student-report-modal-head > .btn { flex: none; }
+.search-field, .accounts-role-filter, .attendance-date-filter-control { grid-template-columns: minmax(0, 1fr); }
+.search-field :is(select, input), .accounts-role-filter :is(select, input), .saturday-picker { min-width: 0; max-width: 100%; }
+.program-filters .search-field:has(.saturday-picker) { width: min(100%, 260px); }
+.saturday-picker input[type="date"] { flex: 1; min-width: 0; }
+.program-actions .btn { white-space: normal; }
+.scan-target { max-width: 100%; max-height: 100%; }
+
+/* A roster with many columns can be narrow even on a laptop with the sidebar open. */
+@media (min-width: 641px) {
+  #accounts-table-wrap { container: accounts / inline-size; background: none; }
+  @container accounts (max-width: 1090px) {
+    #accounts-table-wrap :is(table, tbody) { display: block; width: 100%; white-space: normal; }
+    #accounts-table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #accounts-table-body tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0 22px;
+      padding: 0 14px 8px;
+      margin-bottom: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    #accounts-table-body td {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 0;
+      background: transparent;
+      border: 0;
+      overflow-wrap: anywhere;
+    }
+    #accounts-table-body td::before {
+      content: attr(data-label);
+      flex: none;
+      margin-right: auto;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    #accounts-table-body td:first-child {
+      grid-column: 1 / -1;
+      margin-inline: -14px;
+      padding: 10px 14px;
+      background: var(--surface-soft);
+      border-radius: 9px 9px 0 0;
+    }
+    #accounts-table-body td:has(.row-actions) { grid-column: 1 / -1; order: 1; border-top: 1px solid var(--line); }
+    #accounts-table-body .row-actions { flex-wrap: wrap; }
+  }
+}
+
+/* Finger-sized controls and readable fields without browser auto-zoom. */
+@media (pointer: coarse), (max-width: 850px) {
+  .main-content .btn, .modal .btn, .file-preview .btn, .account .theme-toggle, .account #logout,
+  .preview-link, .accounts-tools :is(input, select), .analytics-actions select, .account-pages select,
+  .audit-search input, .program-filters select { min-height: 44px; }
+  .main-content :is(select, input:not([type="checkbox"], [type="radio"], [type="file"]), textarea),
+  .modal :is(select, input:not([type="checkbox"], [type="radio"], [type="file"]), textarea) { font-size: 16px; }
+}
+@media (max-width: 850px) {
+  .auth-wrap.signin-wrap {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  }
+  .topbar, .layout, .bottom-nav, .more-sheet-panel {
+    padding-left: max(var(--gutter, 16px), env(safe-area-inset-left));
+    padding-right: max(var(--gutter, 16px), env(safe-area-inset-right));
+  }
+  .topbar { padding-top: env(safe-area-inset-top); }
+  .bottom-nav { --gutter: 4px; }
+  .more-sheet-panel { max-height: 90dvh; overscroll-behavior: contain; }
+  .more-sheet-head { position: sticky; top: -8px; padding-block: 6px; background: var(--paper); }
+  .more-sheet-close { width: 44px; height: 44px; }
+  body:has(.more-sheet.open) { overflow: hidden; }
+  .panel-head > :is(.accounts-tools, .audit-search) { flex: 1 1 100%; flex-wrap: wrap; }
+  .accounts-tools .accounts-role-filter, .audit-search .search-field { flex: 1 1 200px; }
+  .analytics-panel .analytics-actions { width: 100%; }
+  .analytics-panel .analytics-actions > * { flex: 1 1 auto; }
+}
+@media (max-width: 640px) {
+  .layout { --gutter: 14px; }
+  .account > div, .brand-caption, .account .theme-toggle-label, #logout span { display: none; }
+  .account .theme-toggle, #logout { width: 44px; justify-content: center; padding: 0; }
+  .school-year-bar:not(.is-past) select { flex-basis: 236px; }
+  .program-filters .search-field { flex: 1 1 230px; }
+  .attendance-roster .toolbar > .btn { flex: 1 1 auto; }
+  .analytics-panel .analytics-actions, .account-file-actions { gap: 8px; }
+  .analytics-panel .analytics-actions > select { flex-basis: 100%; }
+  .analytics-panel .analytics-actions > .btn { flex: 1 1 145px; }
+  .file-choices label { min-height: 44px; }
+  .form-modal .modal-actions .btn { flex: 1 1 110px; }
+  .camera-panel .panel-head p { margin-bottom: 0; }
+}
+@media (max-width: 360px) {
+  .topbar { --gutter: 10px; }
+  .brand, .account { gap: 6px; }
+  .brand-logo { width: 32px; height: 32px; }
+  .panel, .modal-backdrop .modal { padding: 12px; }
+  .layout { --gutter: 10px; }
+  .attendance-roster .toolbar > .btn { padding-inline: 6px; }
+  .account-file-actions .btn, .form-modal .modal-actions .btn { flex-basis: 100%; }
+  .saturday-picker input[type="date"] { padding-inline: 4px; }
+  .student-enrollment { margin-left: 0; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .topbar { position: relative; }
+  html:has(.topbar) { scroll-padding-top: 12px; }
+  .module-sidebar { top: 0; height: 100dvh; }
+  .workspace { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+  .workspace .layout { padding-inline: 14px; }
+  .topbar { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+  .bottom-nav-item { flex-direction: row; min-height: 44px; }
+  .bottom-nav-icon { width: 24px; }
+  .scanner-box { height: clamp(160px, 56dvh, 260px); }
+  .camera-panel .panel-head { margin-bottom: 8px; }
+  .camera-panel .scan-result { margin-top: 6px; }
+  @media (min-width: 640px) {
+    .scanner-grid { grid-template-columns: minmax(0, 1fr); }
+    .camera-panel { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(230px, 1fr); column-gap: 14px; }
+    .camera-panel .panel-head { grid-column: 1 / -1; }
+    .camera-panel .scanner-box { grid-area: 2 / 1 / 5 / 2; align-self: center; }
+    .camera-panel .scanner-clock { margin-bottom: 0; padding: 6px 10px; }
+    .camera-panel .toolbar .btn { flex: 1 1 42%; }
+  }
 }

@@ -10,6 +10,7 @@ const state = {
   activeSubmissionTab: "assignments",
   studentReportTrigger: null,
   scanner: null,
+  scannerResize: null,
   demoAccountsAvailable: {},
   storageWarning: "",
   demoSessionRole: ""
@@ -2275,6 +2276,8 @@ async function renderAttendance(main) {
 }
 
 async function releaseCameraScanner() {
+  state.scannerResize?.disconnect();
+  state.scannerResize = null;
   if (!state.scanner) return;
   if (state.scanner.isScanning) await state.scanner.stop();
   state.scanner.clear();
@@ -2570,8 +2573,10 @@ async function renderScanner(main) {
         </div>
         <time class="scanner-clock" title="${escapeHtml(state.timeZone)}"><span></span><strong></strong></time>
         <div class="scanner-box">
-          <div id="qr-reader"></div>
-          <div id="scan-target" class="scan-target" aria-hidden="true"></div>
+          <div class="camera-frame">
+            <div id="qr-reader"></div>
+            <div id="scan-target" class="scan-target" aria-hidden="true"></div>
+          </div>
         </div>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button><button class="btn btn-secondary" id="flip-camera" type="button" disabled title="Mirror the camera picture if it looks reversed">Flip view</button><button class="btn btn-secondary hidden" id="switch-camera" type="button" disabled title="Use another camera, for example the back camera">Switch camera</button></div>
         <div id="scan-result" class="scan-result" role="status" aria-atomic="true">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
@@ -2684,6 +2689,28 @@ async function renderScanner(main) {
   const flip = document.getElementById("flip-camera");
   const switchCamera = document.getElementById("switch-camera");
   const scannerBox = cameraPanel.querySelector(".scanner-box");
+  const frame = scannerBox.querySelector(".camera-frame");
+  // The decoder keeps its original pixel coordinates. Scale the picture and
+  // guide together when the phone rotates or the sidebar changes width.
+  function fitCameraFrame(width, height) {
+    state.scannerResize?.disconnect();
+    const fit = () => {
+      const scale = Math.min(scannerBox.clientWidth / width, scannerBox.clientHeight / height);
+      frame.style.transform = `translate(-50%, -50%) scale(${scale})`;
+    };
+    frame.style.width = `${width}px`;
+    frame.style.height = `${height}px`;
+    fit();
+    if (typeof ResizeObserver !== "undefined") {
+      state.scannerResize = new ResizeObserver(fit);
+      state.scannerResize.observe(scannerBox);
+    }
+  }
+  function resetCameraFrame() {
+    state.scannerResize?.disconnect();
+    state.scannerResize = null;
+    frame.removeAttribute("style");
+  }
   let activeCamera = null;
   let cameraList = [];
   // Front cameras and laptop webcams are shown mirrored, like a selfie view; back cameras are shown as they are.
@@ -2723,6 +2750,7 @@ async function renderScanner(main) {
   start.addEventListener("click", async () => {
     if (state.scanner?.isScanning) return;
     start.disabled = true;
+    resetCameraFrame();
     start.textContent = "Starting camera…";
     result.className = "scan-result";
     try {
@@ -2759,7 +2787,8 @@ async function renderScanner(main) {
           qrbox: (width, height) => {
             const boxHeight = Math.max(50, Math.floor(Math.min(width, height) * 0.66));
             const boxWidth = Math.max(boxHeight, Math.floor(width * 0.88));
-            const target = document.getElementById("scan-target");
+            fitCameraFrame(width, height);
+            const target = frame.querySelector("#scan-target");
             target.style.setProperty("--qr-target-size", `${boxWidth}px`);
             target.style.setProperty("--qr-target-height", `${boxHeight}px`);
             return { width: boxWidth, height: boxHeight };
@@ -2782,6 +2811,7 @@ async function renderScanner(main) {
       start.disabled = false;
       start.textContent = "Start camera";
       result.className = "scan-result bad";
+      resetCameraFrame();
       result.textContent = cameraErrorText(error);
       requestAnimationFrame(() => centerInViewport(cameraPanel));
     }
@@ -2796,6 +2826,7 @@ async function renderScanner(main) {
       switchCamera.disabled = true;
       activeCamera = null;
       result.className = "scan-result";
+      resetCameraFrame();
       result.textContent = "Camera stopped.";
     } catch (error) {
       result.className = "scan-result bad";

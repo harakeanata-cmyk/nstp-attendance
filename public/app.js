@@ -131,6 +131,16 @@ const iconPaths = {
 // NSTP programs and the student categories under them (the server applies the same rules).
 const programList = ["CWTS", "LTS", "ROTC"];
 const programFullNames = { CWTS: "Civic Welfare Training Service", LTS: "Literacy Training Service", ROTC: "Reserve Officers' Training Corps" };
+function setProgramList(programs) {
+  if (!programs?.length) return;
+  programList.splice(0, programList.length, ...programs.map((item) => item.code));
+  for (const { code, name } of programs) programFullNames[code] = name;
+}
+
+function sectionPrograms(section) {
+  return programList.map((code) => section.programCounts?.[code] ?? section[code.toLowerCase()] ?? 0);
+}
+
 const studentCategoryList = [
   { name: "Sports", programs: ["CWTS", "ROTC"] },
   { name: "Catechism", programs: ["LTS"] },
@@ -184,6 +194,7 @@ const icons = {
   submissions: svgIcon(iconPaths.submissions),
   assignments: svgIcon(iconPaths.submissions),
   excuses: svgIcon(iconPaths.submissions),
+  letters: svgIcon('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>'),
   programs: svgIcon(iconPaths.programs),
   audit: svgIcon(iconPaths.audit),
   sun: svgIcon(iconPaths.sun),
@@ -207,6 +218,7 @@ function escapeHtml(value) {
 async function request(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body instanceof FormData) {
+    await validateUpload(options.body);
     delete headers["Content-Type"];
   } else if (options.body && typeof options.body !== "string") {
     headers["Content-Type"] = "application/json";
@@ -230,7 +242,8 @@ async function request(url, options = {}) {
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const failure = new Error(data.error || "Request failed. Please try again.");
+    const failure = new Error(data.error || (response.status === 413
+      ? "Upload too large. Choose smaller files and try again." : "Request failed. Please try again."));
     failure.status = response.status;
     if (response.status === 401 && state.user) {
       state.user = null;
@@ -404,6 +417,7 @@ async function boot() {
     state.user = data.user;
     state.csrfToken = data.csrfToken;
     state.timeZone = data.timeZone;
+    setProgramList(data.programs);
     const requestedView = normalizePortalView(window.location.hash.slice(1));
     const availableViews = availablePortalViews();
     const defaultView = requestedView ? "overview" : "attendance";
@@ -638,6 +652,7 @@ function portalNavigation() {
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
     ...(admin || state.user.role === "facilitator" ? [["programs", "Program list"]] : []),
     ["submissions", "Assignments"],
+    ["letters", "Excuse letters"],
     ...(state.user.role === "student" ? [["transfer", "Program transfer"]] : []),
     ...(admin ? [["transfer", "Program transfers"]] : []),
     ...(admin ? [["audit", "Audit history"]] : [])
@@ -650,7 +665,7 @@ const navigationGroups = [
   ["Daily", ["overview", "attendance", "scanner", "schedule"]],
   ["People", ["roster", "sections", "programs", "permissions"]],
   ["Coursework", ["submissions"]],
-  ["Requests", ["transfer"]],
+  ["Requests", ["letters", "transfer"]],
   ["Records", ["audit"]]
 ];
 
@@ -717,7 +732,7 @@ function navigationMarkup(nav) {
 }
 
 function shortNavLabel(key, label) {
-  return { transfer: "Transfer", roster: state.user.role === "admin" ? "Users" : "Section", scanner: "Scanner", submissions: "Assignments", schedule: "Sessions", programs: "Programs", permissions: "Access", audit: "Audit" }[key] || label;
+  return { letters: "Letters", transfer: "Transfer", roster: state.user.role === "admin" ? "Users" : "Section", scanner: "Scanner", submissions: "Assignments", schedule: "Sessions", programs: "Programs", permissions: "Access", audit: "Audit" }[key] || label;
 }
 
 function bindNavigationExtras() {
@@ -908,11 +923,17 @@ async function renderView() {
     sections: renderSections,
     permissions: renderScannerPermissions,
     submissions: renderSubmissions,
+    letters: renderExcuses,
     programs: renderPrograms,
     transfer: renderProgramTransfer,
     audit: renderAudit
   };
   try {
+    if (["programs", "roster", "transfer", "schedule", "overview"].includes(state.activeView)) {
+      const programs = await request("/api/programs");
+      if (run !== viewRenderCount) return;
+      setProgramList(programs);
+    }
     await renderers[state.activeView]?.(main);
   } catch (error) {
     main.innerHTML = `<div class="panel form-error">${escapeHtml(errorText(error))}</div>`;
@@ -1141,6 +1162,7 @@ async function renderOverview(main) {
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
         <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
+        <button class="btn btn-secondary btn-small" type="button" data-export-dates>Export by date</button>
         <button class="btn btn-primary btn-small" type="button" data-export-report>${icons.download}<span>Export overall report</span></button></div></div>
       <div data-analytics-body></div>
     </section>`}
@@ -1159,6 +1181,7 @@ async function renderOverview(main) {
   if (analyticsPanel) {
     const analyticsTerm = () => [analyticsPanel.querySelector("[data-analytics-semester]").value, viewedSchoolYear()];
     analyticsPanel.querySelector("[data-analytics-semester]").addEventListener("change", () => loadAnalytics(main, ...analyticsTerm()));
+    analyticsPanel.querySelector("[data-export-dates]").addEventListener("click", openAttendanceExport);
     analyticsPanel.querySelector("[data-export-report]").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       const label = button.innerHTML;
@@ -1410,7 +1433,7 @@ function drawSectionChart(container, sections) {
     group.appendChild(value);
     const show = (event) => tooltip.show(group, section.name, [
       { color, value: percentText(section.rate), label: "attendance rate" },
-      { value: section.students, label: `students (${section.cwts} CWTS, ${section.lts} LTS, ${section.rotc || 0} ROTC)` },
+      { value: section.students, label: `students (${sectionPrograms(section).map((n, i) => `${n} ${programList[i]}`).join(", ")})` },
       { value: `${section.present} / ${section.late} / ${section.absent}`, label: "present / late / absent" }
     ], event);
     group.addEventListener("pointermove", show);
@@ -1656,7 +1679,7 @@ function analyticsTiles(data) {
       ? `No change from ${shortDate(previous.date)} to ${shortDate(last.date)}`
       : `<span class="kpi-trend trend-${change > 0 ? "up" : "down"}">${analyticsIcon(change > 0 ? "up" : "down")}<span class="sr-only">${change > 0 ? "Up" : "Down"}</span></span><strong>${change > 0 ? "+" : ""}${change} pts</strong> from ${shortDate(previous.date)} to ${shortDate(last.date)}`;
   const tiles = [
-    { label: "Total students", value: totals.students.toLocaleString("en-US"), icon: "users", tone: "blue", foot: `<strong>${totals.cwts}</strong> CWTS · <strong>${totals.lts}</strong> LTS · <strong>${totals.rotc || 0}</strong> ROTC` },
+    { label: "Total students", value: totals.students.toLocaleString("en-US"), icon: "users", tone: "blue", foot: programList.map((code) => `<strong>${data.programs.find((item) => item.name === code)?.students || 0}</strong> ${code}`).join(" · ") },
     { label: "Attendance rate", value: percentText(totals.rate), icon: "check", tone: "green", foot: rateFoot },
     { label: "Need follow-up", value: (totals.atRisk + totals.dropped).toLocaleString("en-US"), icon: "alert", tone: "amber", foot: `<strong>${totals.atRisk}</strong> at risk · <strong>${totals.dropped}</strong> dropped` },
     { label: "Submission rate", value: percentText(totals.submissionRate), icon: "file", tone: "plum", foot: `${plural(totals.assignments, "assignment")} posted` }
@@ -1752,7 +1775,7 @@ async function loadAnalytics(main, semester = "", schoolYear = "") {
       </section>
       <figure class="chart-card chart-card-wide"><div class="chart-card-head"><figcaption><strong>Attendance rate by section</strong><span>Present or late, out of Saturdays counted</span></figcaption></div>
         <div class="chart-area" data-chart-sections></div>
-        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th><th>CWTS</th><th>LTS</th><th>ROTC</th><th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td><td>${section.cwts}</td><td>${section.lts}</td><td>${section.rotc || 0}</td><td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
+        <details class="chart-table"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Section</th><th>Students</th>${programList.map((code) => `<th>${code}</th>`).join("")}<th>Rate</th><th>At risk</th><th>Dropped</th></tr></thead><tbody>${data.sections.map((section) => `<tr><td>${escapeHtml(section.name)}</td><td>${section.students}</td>${sectionPrograms(section).map((count) => `<td>${count}</td>`).join("")}<td>${percentText(section.rate)}</td><td>${section.atRisk}</td><td>${section.dropped}</td></tr>`).join("")}</tbody></table></div></details>
       </figure>
     </div>`;
 
@@ -1815,6 +1838,103 @@ function reportSheet(name, headers, rows, numberColumns = []) {
   };
 }
 
+function attendancePeriod(values) {
+  if (values.period === "day") return [values.day, values.day];
+  if (values.period === "year") return [`${values.year}-01-01`, `${values.year}-12-31`];
+  if (values.period === "month") {
+    const [year, month] = values.month.split("-").map(Number);
+    return [`${values.month}-01`, new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)];
+  }
+  return [values.start, values.end];
+}
+
+function attendanceExportSheets(data) {
+  const byStudent = new Map(data.students.map((student) => [student.id, student]));
+  const scans = new Map(data.records.map((item) => [`${item.session_date}:${item.user_id}`, item]));
+  const dates = new Set(data.sessions);
+  const rows = [];
+  const totals = [];
+  const include = (day, student, record, status) => {
+    rows.push([day, student.full_name, student.student_number || "", student.program, student.section_name || "",
+      displayTimeOrBlank(record?.check_in), displayTimeOrBlank(record?.check_out), status]);
+  };
+  const displayTimeOrBlank = (time) => time ? displayTime(time) : "";
+  for (const student of data.students) {
+    const counts = { present: 0, late: 0, absent: 0 };
+    for (const day of dates) {
+      const scan = scans.get(`${day}:${student.id}`);
+      if (scan && scan.status !== "voided") {
+        if (scan.status in counts) counts[scan.status]++;
+        include(day, student, scan, scan.status);
+      } else if (day >= student.enrolled && day < data.today) {
+        counts.absent++;
+        include(day, student, null, scan ? "absent (voided)" : "absent");
+      } else if (scan || day >= student.enrolled) {
+        include(day, student, null, scan ? "voided" : "in progress");
+      }
+    }
+    totals.push([student.full_name, student.student_number || "", student.section_name || "", student.program,
+      counts.present, counts.late, counts.absent]);
+  }
+  for (const scan of data.records) {
+    const student = byStudent.get(scan.user_id);
+    if (student && !dates.has(scan.session_date)) include(scan.session_date, student, scan, scan.status);
+  }
+  rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  const records = reportSheet("Daily attendance", ["Date", "Student", "School ID", "Program", "Section", "IN", "OUT", "Status"], rows);
+  records.widths = [15, 36, 18, 16, 24, 16, 16, 20];
+  const summary = reportSheet("Saturday totals", ["Student", "School ID", "Section", "Program", "Present", "Late", "Absent"], totals);
+  summary.widths = [36, 18, 24, 16, 14, 14, 14];
+  return [records, summary];
+}
+
+function openAttendanceExport() {
+  const date = state.sessionDate || state.today;
+  let ready;
+  openFormModal({
+    title: "Export attendance",
+    description: "Includes all recorded scans. Only scheduled Saturdays count toward attendance totals.",
+    fields: `<label class="field">Period<select name="period"><option value="day">Day</option><option value="month">Month</option><option value="year">Calendar year</option><option value="range">Custom dates</option></select></label>
+      <label class="field" data-period="day">Date<input type="date" name="day" value="${date}" required></label>
+      <label class="field" data-period="month">Month<input type="month" name="month" value="${date.slice(0, 7)}" pattern="[0-9]{4}-(0[1-9]|1[0-2])" required></label>
+      <label class="field" data-period="year">Year<input type="number" min="2000" max="2100" name="year" value="${date.slice(0, 4)}" required></label>
+      <div class="field-row" data-period="range"><label class="field">From<input type="date" name="start" value="${date}" required></label>
+        <label class="field">Through<input type="date" name="end" value="${date}" required></label></div>
+      <div class="export-summary" role="status"></div>`,
+    submitLabel: "Preview report",
+    onOpen(form) {
+      const reset = () => {
+        ready = null;
+        form.querySelector(".export-summary").textContent = "";
+        form.querySelector(".form-error").textContent = "";
+        form.querySelector('[type="submit"]').textContent = "Preview report";
+        for (const group of form.querySelectorAll("[data-period]")) {
+          const hidden = group.dataset.period !== form.elements.period.value;
+          group.classList.toggle("hidden", hidden);
+          group.querySelectorAll("input").forEach((input) => { input.disabled = hidden; });
+        }
+      };
+      form.addEventListener("input", reset);
+      reset();
+    },
+    async onSubmit(values, form) {
+      const [start, end] = attendancePeriod(values);
+      if (ready && ready.start === start && ready.end === end) {
+        downloadBlob(`nstp-attendance-${start}${start === end ? "" : "-to-" + end}.xlsx`, buildWorkbook(attendanceExportSheets(ready)));
+        return;
+      }
+      const data = await request(`/api/attendance/export?${new URLSearchParams({ start, end })}`);
+      if (attendancePeriod(Object.fromEntries(new FormData(form))).join() !== [start, end].join()) return false;
+      if (!data.records.length && !data.sessions.length) throw new Error("No scans or scheduled sessions in this period.");
+      ready = data;
+      form.querySelector(".export-summary").innerHTML = `<strong>${escapeHtml(data.section)}</strong><p>${displayDate(start)}${start === end ? "" : " – " + displayDate(end)}</p>
+        <p>${data.students.length} students · ${data.sessions.length} scheduled Saturdays · ${data.records.length} records</p>`;
+      form.querySelector('[type="submit"]').textContent = "Download Excel";
+      return false;
+    }
+  });
+}
+
 async function exportOverallReport(semester, schoolYear) {
   const query = termQuery(semester, schoolYear);
   const data = await request(`/api/analytics?records=1${query ? `&${query}` : ""}`);
@@ -1828,9 +1948,7 @@ async function exportOverallReport(semester, schoolYear) {
     ["Scope", data.scope],
     ["Generated", `${generated} by ${state.user.fullName}`],
     ["Students", totals.students],
-    ["CWTS students", totals.cwts],
-    ["LTS students", totals.lts],
-    ["ROTC students", totals.rotc || 0],
+    ...programList.map((code) => [`${code} students`, data.programs.find((item) => item.name === code)?.students || 0]),
     ...studentCategoryNames.map((name) => [`${name} students`, totals.categories?.[name] || 0]),
     ["Saturdays held", totals.sessions],
     ["Attendance rate (%)", totals.rate ?? ""],
@@ -1857,8 +1975,8 @@ async function exportOverallReport(semester, schoolYear) {
     reportSheet("Saturdays", ["Date", "Enrolled", "Present", "Late", "Absent", "Attendance rate (%)", "Note"],
       data.sessions.map((session) => [session.date, session.enrolled, session.present, session.late, session.inProgress ? "" : session.absent,
         session.inProgress || !session.enrolled ? "" : Math.round(((session.present + session.late) / session.enrolled) * 1000) / 10, session.inProgress ? "In progress" : ""])),
-    reportSheet("Sections", ["Section", "Students", "CWTS", "LTS", "ROTC", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
-      data.sections.map((section) => [section.name, section.students, section.cwts, section.lts, section.rotc || 0, section.present, section.late, section.absent, section.rate ?? "", section.atRisk, section.dropped])),
+    reportSheet("Sections", ["Section", "Students", ...programList, "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
+      data.sections.map((section) => [section.name, section.students, ...sectionPrograms(section), section.present, section.late, section.absent, section.rate ?? "", section.atRisk, section.dropped])),
     reportSheet("Programs", ["Program", "Students", "Present", "Late", "Absent", "Attendance rate (%)", "At risk", "Dropped"],
       data.programs.map((program) => [program.name, program.students, program.present, program.late, program.absent, program.rate ?? "", program.atRisk, program.dropped])),
     reportSheet("Students", ["#", "Name", "Email", "School ID", "Program", "Category", "Course", "Year", "Section", "Saturdays counted", "Present", "Late", "Absent", "Absences (incl. lates)", "Attendance rate (%)", "Standing"],
@@ -2058,7 +2176,7 @@ async function renderAttendance(main) {
       </div>
     </section>` : ""}
     ${voidRequestPanel}
-    <section class="panel attendance-roster"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One check-in and one check-out per student each day.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Session date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
+    <section class="panel attendance-roster"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One check-in and one check-out per student each day.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Session date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${own ? "" : `<button type="button" class="btn btn-secondary btn-small" data-export-dates>${icons.download}<span>Export by date</span></button>`}${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
     ${students.noSession ? `<div class="no-session-note" role="status"><span class="no-session-icon" aria-hidden="true">${icons.schedule}</span><div><strong>No session on ${escapeHtml(longDate(students.date))}</strong><span>${escapeHtml(students.noSession.reason)}${students.noSession.source === "holiday" ? " (holiday)" : ""}. Nobody is marked absent for this date${state.user.role === "admin" ? "; to hold a session anyway, open Session times." : "."}</span></div></div>` : ""}
     <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
@@ -2072,6 +2190,7 @@ async function renderAttendance(main) {
       <div id="semester-report-error" class="form-error"></div><div id="semester-report-table">${semesterAttendanceTable(semester.students)}</div>
     </section>`;
   bindStudentReportLinks(main);
+  main.querySelector("[data-export-dates]")?.addEventListener("click", openAttendanceExport);
   let selectedSemester = semester.semester;
   const semesterSelect = document.getElementById("semester-select");
   const loadSemesterReport = async () => {
@@ -2407,6 +2526,24 @@ function loadScannerLibrary() {
   return scannerLibrary;
 }
 
+function startScannerClock(element, offset) {
+  const date = new Intl.DateTimeFormat("en-PH", { timeZone: state.timeZone, weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: state.timeZone, hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const dateText = document.createTextNode("");
+  const timeText = document.createTextNode("");
+  element.querySelector("span").append(dateText);
+  element.querySelector("strong").append(timeText);
+  const tick = () => {
+    if (!element.isConnected) return;
+    const now = new Date(Date.now() + offset);
+    element.dateTime = now.toISOString();
+    dateText.data = date.format(now);
+    timeText.data = time.format(now);
+    setTimeout(tick, 1000 - now.getMilliseconds());
+  };
+  tick();
+}
+
 async function renderScanner(main) {
   loadScannerLibrary().catch(() => {});
   const isStudentScanner = state.user.role === "student";
@@ -2415,14 +2552,10 @@ async function renderScanner(main) {
   const today = await request("/api/today");
   let scanDate = today.date;
   state.today = today.date;
-  const [scheduleEntries, attendance] = await Promise.all([
-    Promise.all(programList.map(async (program) => [
-      program,
-      await request(`/api/session-schedule?date=${encodeURIComponent(scanDate)}&program=${program}`)
-    ])),
-    request(`/api/attendance?date=${encodeURIComponent(scanDate)}`)
-  ]);
-  const schedules = Object.fromEntries(scheduleEntries);
+  const serverOffset = Date.parse(today.serverTime) - Date.now();
+  const attendance = await request(`/api/attendance?date=${encodeURIComponent(scanDate)}`);
+  const schedules = attendance.schedules;
+  const scheduledPrograms = Object.keys(schedules);
   const attendees = scannerAttendees(attendance, isStudentScanner);
   main.innerHTML = `${heading(
     isSectionScanner ? "Section attendance scanner" : "Code check-in",
@@ -2435,6 +2568,7 @@ async function renderScanner(main) {
       <section class="panel camera-panel" id="camera-panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div>
           <span class="scan-mode" aria-hidden="true"><span class="mode-in">Attendance IN</span><span class="mode-out">Attendance OUT</span></span>
         </div>
+        <time class="scanner-clock" title="${escapeHtml(state.timeZone)}"><span></span><strong></strong></time>
         <div class="scanner-box">
           <div id="qr-reader"></div>
           <div id="scan-target" class="scan-target" aria-hidden="true"></div>
@@ -2443,7 +2577,7 @@ async function renderScanner(main) {
         <div id="scan-result" class="scan-result" role="status" aria-atomic="true">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
       </section>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
-        ${programList.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}
+        ${scheduledPrograms.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}
         <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester of ${escapeHtml(schoolYearText(today.schoolYear ?? state.schoolYear))}.</p></div>
         <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
         <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
@@ -2459,6 +2593,7 @@ async function renderScanner(main) {
   const start = document.getElementById("start-camera");
   const stop = document.getElementById("stop-camera");
   const cameraPanel = document.getElementById("camera-panel");
+  startScannerClock(cameraPanel.querySelector(".scanner-clock"), serverOffset || 0);
   // Bring the camera, its buttons, and the scan result into the middle of the screen (no scrolling needed on phones).
   requestAnimationFrame(() => centerInViewport(cameraPanel));
   let busy = false;
@@ -2858,7 +2993,13 @@ async function renderRoster(main) {
     <section class="panel"><div class="panel-head accounts-panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p id="accounts-count">${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div>
       <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}</div>
     </div>
-      ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
+      ${users.length ? `<div class="table-wrap" id="accounts-table-wrap"><table><thead><tr>${headers}</tr></thead><tbody id="accounts-table-body">${accountRows}</tbody></table></div><div id="accounts-filter-empty" class="empty hidden" role="status"></div>
+      <nav class="account-pages" aria-label="Account pages">
+        <label>Rows per page <select class="pill-select" id="page-size"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
+        <span id="page-range" role="status"></span>
+        <div><button type="button" class="btn btn-secondary btn-small" id="prev-page">Previous</button>
+        <button type="button" class="btn btn-secondary btn-small" id="next-page">Next</button></div>
+      </nav>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
     </section>`;
   const role = document.getElementById("account-role");
   if (role) {
@@ -2880,16 +3021,34 @@ async function renderRoster(main) {
     });
     updateAccountFields();
   }
+  const accountBody = main.querySelector("#accounts-table-body");
+  const rows = [...(accountBody?.rows || [])];
+  const pageSize = main.querySelector("#page-size");
+  let matchingRows = rows;
+  let page = 1;
+  const showPage = (next) => {
+    if (!accountBody) return;
+    const size = Number(pageSize.value);
+    const pages = Math.max(1, Math.ceil(matchingRows.length / size));
+    page = Math.max(1, Math.min(next, pages));
+    const start = (page - 1) * size;
+    const visible = matchingRows.slice(start, start + size);
+    accountBody.replaceChildren(...visible);
+    main.querySelector(".account-pages").classList.toggle("hidden", !visible.length);
+    main.querySelector("#page-range").textContent = `${start + 1}–${start + visible.length} of ${matchingRows.length} · Page ${page} of ${pages}`;
+    main.querySelector("#prev-page").disabled = page === 1;
+    main.querySelector("#next-page").disabled = page === pages;
+  };
+  pageSize?.addEventListener("change", () => showPage(1));
+  main.querySelector("#prev-page")?.addEventListener("click", () => showPage(page - 1));
+  main.querySelector("#next-page")?.addEventListener("click", () => showPage(page + 1));
   const applyAccountFilters = () => {
     const role = document.getElementById("accounts-role-filter")?.value || "all";
     const query = document.getElementById("accounts-search")?.value.trim().toLowerCase() || "";
-    const rows = [...document.querySelectorAll("#accounts-table-body tr")];
-    let visibleCount = 0;
-    rows.forEach((row) => {
-      const visible = (role === "all" || row.dataset.accountRole === role) && (!query || row.dataset.search.includes(query));
-      row.classList.toggle("hidden", !visible);
-      if (visible) visibleCount += 1;
-    });
+    matchingRows = rows.filter((row) => (role === "all" || row.dataset.accountRole === role) &&
+      (!query || row.dataset.search.includes(query)));
+    const visibleCount = matchingRows.length;
+    showPage(1);
     const table = document.getElementById("accounts-table-wrap");
     const empty = document.getElementById("accounts-filter-empty");
     if (!table) return;
@@ -2902,7 +3061,7 @@ async function renderRoster(main) {
   // Exports the accounts the list is showing (role filter and search applied) as an Excel file.
   document.getElementById("accounts-export")?.addEventListener("click", (event) => {
     const button = event.currentTarget;
-    const shown = new Set([...document.querySelectorAll("#accounts-table-body tr:not(.hidden)")].map((row) => row.dataset.userId));
+    const shown = new Set(matchingRows.map((row) => row.dataset.userId));
     const list = users.filter((user) => shown.has(String(user.id)));
     if (!list.length) {
       showToast("No accounts match these choices.", "bad");
@@ -2986,6 +3145,8 @@ This is the number under the barcode on the school ID card. Check it carefully: 
       if (event.target.id === "code-backdrop") closeCodes();
     });
   }));
+  // Bind row actions once before moving rows between pages.
+  applyAccountFilters();
 }
 
 // Same rules as the server: extra spaces are removed, "SECTIONA" becomes "SECTION A", and names are
@@ -3230,7 +3391,7 @@ async function renderAssignments(main) {
       : `<section class="panel"><div class="panel-head"><div><h2>${facilitator ? "Post an activity" : "Post an assignment"}</h2><p>${facilitator ? "Students in your assigned section can view this activity and submit a response." : "Students can revise until the close date; previous submissions are retained."}</p></div></div>
       <form id="assignment-form"><div class="field"><label>${facilitator ? "Activity title" : "Title"}</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div>
         <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date"></label><label class="field">Closes on (optional)<input name="dueDate" type="date"></label></div>
-        <div class="field"><label>${facilitator ? "Activity" : "Assignment"} attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+        <div class="field"><label>${facilitator ? "Activity" : "Assignment"} attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
         <div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">${facilitator ? "Post activity" : "Post assignment"}</button></form>
     </section>`
     : "";
@@ -3271,12 +3432,13 @@ async function renderExcuses(main) {
   const admin = state.user.role === "admin";
   const requests = await request("/api/excuses");
   const description = student
-    ? "Attach supporting documents for an absence and track facilitator decisions."
+    ? "Send your letter to your section facilitator. You can edit it until a decision is made."
     : admin
       ? "Review and decide excuse-letter requests from students across sections."
       : "Review and decide excuse-letter requests from students in your section.";
-  main.innerHTML = `<div class="submission-section-heading"><h2>Excuse letters</h2><p>${description}</p></div>
-    ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>Attach 1–3 PDF, JPG, or PNG files, up to 10 MiB each. A request does not automatically change an attendance record.</p></div></div>
+  const standalone = state.activeView === "letters";
+  main.innerHTML = `${standalone ? heading("Excuse letters", description) : `<div class="submission-section-heading"><h2>Excuse letters</h2><p>${description}</p></div>`}
+    ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>${uploadHint}. A request does not automatically change an attendance record.</p></div></div>
       <form id="excuse-form"><div class="field-row"><label class="field">Attendance date<input name="sessionDate" type="date" max="${escapeHtml(state.today)}" required></label></div>
         <div class="field"><label>Reason</label><textarea name="reason" maxlength="2000" required></textarea></div>
         <div class="field"><label>Excuse letter attachment</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
@@ -3289,9 +3451,26 @@ async function renderExcuses(main) {
           <p>${escapeHtml(item.reason)}</p><div class="assignment-meta">${student ? "" : `${escapeHtml(item.username)} · ${escapeHtml(item.section_name || "—")} · `}${item.reviewed_at ? `Reviewed ${escapeHtml(displayDate(item.reviewed_at.slice(0, 10)))} by ${escapeHtml(item.reviewer_name || "staff")}` : `Submitted ${escapeHtml(displayDate(item.created_at.slice(0, 10)))}`}</div>
         </div><span class="badge ${item.status === "approved" ? "submitted" : item.status === "rejected" ? "absent" : "not-yet"}">${escapeHtml(excuseStatusLabels[item.status] || item.status)}</span></div>
         ${attachmentLinks(item.files)}
+        ${student && item.status === "pending" ? `<button type="button" class="btn btn-secondary btn-small edit-letter" data-edit-letter="${item.id}">Edit letter</button>` : ""}
         ${!student && item.status === "pending" ? `<div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-excuse="${item.id}" data-status="approved">Excused</button><button class="btn btn-danger btn-small" data-review-excuse="${item.id}" data-status="rejected">Unexcused</button></div>` : ""}
       </article>`).join("")}</div>` : `<div class="empty">${student ? "You have not submitted any excuse letters." : "There are no excuse letters waiting for review."}</div>`}
     </section>`;
+  main.querySelectorAll("[data-edit-letter]").forEach((button) => button.addEventListener("click", () => {
+    const item = requests.find((letter) => String(letter.id) === button.dataset.editLetter);
+    openFormModal({
+      title: "Edit excuse letter",
+      fields: `<label class="field">Attendance date<input type="date" name="sessionDate" value="${escapeHtml(item.session_date)}" max="${escapeHtml(state.today)}" required></label>
+        <label class="field">Reason<textarea name="reason" maxlength="2000" required>${escapeHtml(item.reason)}</textarea></label>
+        ${attachmentEditor(item.files)}
+        <label class="field">Add supporting files (${uploadHint})<input type="file" name="files" accept=".pdf,.jpg,.jpeg,.png" multiple></label>`,
+      submitLabel: "Save changes",
+      async onSubmit(values, form) {
+        await request(`/api/excuses/${item.id}`, { method: "PUT", body: new FormData(form) });
+        await renderExcuses(main);
+        showToast("Excuse letter updated.");
+      }
+    });
+  }));
   document.getElementById("excuse-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const message = document.getElementById("excuse-message");
@@ -3325,11 +3504,107 @@ async function renderExcuses(main) {
   }));
 }
 
-function attachmentLinks(files) {
-  return files?.length
-    ? `<div class="attachment-list">${files.map((file) => `<a href="${escapeHtml(file.url)}" target="_blank" rel="noopener">${escapeHtml(file.name)} <span class="muted">(${formatFileSize(file.size)})</span></a>`).join("")}</div>`
-    : "";
+const uploadLimit = location.hostname.endsWith(".vercel.app") ? 4 : 30;
+const uploadHint = `PDF, JPG or PNG · up to 3 files · ${uploadLimit === 4 ? "4 MiB total" : "10 MiB each"}`;
+
+async function validateUpload(body) {
+  const photo = body.get("photo");
+  const files = (photo ? [photo] : body.getAll("files")).filter((file) => file instanceof File && file.name);
+  if (files.length > 3) throw new Error("Select up to 3 files.");
+  if (files.reduce((sum, file) => sum + file.size, 0) > uploadLimit * 1024 * 1024) {
+    throw new Error(`Choose smaller files. The combined limit is ${uploadLimit} MiB.`);
+  }
+  for (const file of files) {
+    const limit = photo ? 3 : 10;
+    if (!file.size) throw new Error(`${file.name} is empty. Choose a different file.`);
+    if (file.size > limit * 1024 * 1024) throw new Error(`${file.name} exceeds the ${limit} MiB limit.`);
+    const ext = file.name.toLowerCase().split(".").pop();
+    const signature = { pdf: "255044462d", png: "89504e470d0a1a0a", jpg: "ffd8ff", jpeg: "ffd8ff" }[ext];
+    if (!signature || typeof signature !== "string" || (photo && ext === "pdf")) {
+      throw new Error(`Invalid file: ${file.name}. Choose ${photo ? "a JPG or PNG image" : "a PDF, JPG or PNG file"}.`);
+    }
+    const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    const header = [...bytes].map((n) => n.toString(16).padStart(2, "0")).join("");
+    if (!header.startsWith(signature)) throw new Error(`${file.name} doesn't match its file type. Select the original file.`);
+  }
 }
+
+document.addEventListener("change", async (event) => {
+  const input = event.target;
+  if (!input.matches('input[type="file"][name="files"], input[type="file"][name="photo"]')) return;
+  const selection = input.files;
+  input.setCustomValidity("");
+  let error = input.parentElement.querySelector(".file-feedback");
+  if (!error) {
+    error = document.createElement("span");
+    error.className = "file-feedback form-error";
+    error.setAttribute("role", "alert");
+    input.after(error);
+  }
+  error.textContent = "";
+  try {
+    await validateUpload(new FormData(input.form));
+  } catch (failure) {
+    if (selection !== input.files) return;
+    error.textContent = errorText(failure);
+    input.setCustomValidity(error.textContent);
+  }
+});
+
+function attachmentLinks(files) {
+  if (!files?.length) return "";
+  return `<div class="attachment-list">${files.map((file) => `<button type="button" class="preview-link" data-preview-file="${file.id}" data-file-name="${escapeHtml(file.name)}">
+    <span>${escapeHtml(file.name)} <small>(${formatFileSize(file.size)})</small></span> <strong>Preview</strong></button>`).join("")}</div>`;
+}
+
+function attachmentEditor(files, revision = false) {
+  if (!files?.length) return "";
+  return `<fieldset class="file-choices"><legend>${revision ? "Files to keep in this revision" : "Current attachments"}</legend>
+    ${files.map((file) => `<div>${attachmentLinks([file])}<label><input type="checkbox" name="${revision ? "keepFile" : "removeFile"}" value="${file.id}" ${revision ? "checked" : ""}>${revision ? "Keep" : "Remove"}</label></div>`).join("")}
+    <small>${revision ? "Uncheck a file to replace it. Earlier versions stay in your history." : "To replace a file, mark it for removal and choose a new one below."}</small></fieldset>`;
+}
+
+document.addEventListener("click", async (event) => {
+  const trigger = event.target.closest("[data-preview-file]");
+  if (!trigger) return;
+  const dialog = document.createElement("dialog");
+  const name = trigger.dataset.fileName;
+  dialog.className = "file-preview";
+  dialog.setAttribute("aria-label", `Preview of ${name}`);
+  dialog.innerHTML = `<div class="panel-head"><h2>${escapeHtml(name)}</h2><button type="button" class="btn btn-secondary btn-small" autofocus>Close</button></div>
+    <div class="preview-body" role="status">Loading preview…</div>
+    <div class="modal-actions"><a class="btn btn-primary hidden" download="${escapeHtml(name)}">${icons.download} Download</a></div>`;
+  const body = dialog.querySelector(".preview-body");
+  const download = dialog.querySelector("a");
+  const controller = new AbortController();
+  dialog.querySelector("button").onclick = () => dialog.close();
+  dialog.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); });
+  dialog.addEventListener("close", () => {
+    controller.abort();
+    if (download.href) URL.revokeObjectURL(download.href);
+    dialog.remove();
+    if (trigger.isConnected) trigger.focus();
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  try {
+    const response = await fetch(`/api/files/${encodeURIComponent(trigger.dataset.previewFile)}`, { signal: controller.signal });
+    if (!response.ok) throw new Error("This file is unavailable or you no longer have access.");
+    const file = await response.blob();
+    if (!dialog.open) return;
+    if (!["image/jpeg", "image/png", "application/pdf"].includes(file.type)) throw new Error("Unsupported preview format.");
+    download.href = URL.createObjectURL(file);
+    download.classList.remove("hidden");
+    const view = document.createElement(file.type === "application/pdf" ? "iframe" : "img");
+    view.title = name;
+    view.alt = name;
+    view.src = download.href;
+    view.onerror = () => { body.textContent = "Preview unavailable. You can still download this file."; };
+    body.replaceChildren(view);
+  } catch (error) {
+    body.textContent = errorText(error);
+  }
+});
 
 function formatFileSize(size) {
   const bytes = Number(size);
@@ -3370,7 +3645,8 @@ function showStudentAssignment(assignment, main, trigger) {
     ${attachmentLinks(assignment.files)}
     ${canSubmit ? `<form data-submit-assignment="${assignment.id}">
       <label class="field"><span class="muted" style="font-size:11px;font-weight:700">${assignment.submission ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your response…">${escapeHtml(assignment.submission || "")}</textarea></label>
-      <div class="field"><label>Submission attachments (PDF, JPG, PNG; up to 3 files, 10 MiB each)</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+      ${attachmentEditor(assignment.submissionFiles, true)}
+      <div class="field"><label>Submission attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
       <div class="submission-message" role="alert"></div><button class="btn btn-primary btn-small" type="submit">${assignment.submission ? "Submit revision" : "Submit response"}</button>
     </form>` : `<p class="activity-closed-message">${unopened ? `This activity opens ${escapeHtml(displayDate(assignment.open_date))}.` : "The submission period has closed."}</p>${assignment.submission ? `<section class="activity-prior-response"><h3>Your submitted response</h3><p>${escapeHtml(assignment.submission)}</p>${attachmentLinks(assignment.submissionFiles)}</section>` : ""}`}
     ${assignment.submission ? `<button class="btn btn-secondary btn-small activity-history-button" type="button" data-student-history>Submission history</button>` : ""}
@@ -3485,8 +3761,9 @@ function openFormModal({ title, description = "", fields, submitLabel, danger = 
     submit.disabled = true;
     error.textContent = "";
     try {
-      await onSubmit(Object.fromEntries(new FormData(form)), form);
-      close();
+      const completed = await onSubmit(Object.fromEntries(new FormData(form)), form);
+      if (completed === false) submit.disabled = false;
+      else close();
     } catch (failure) {
       error.textContent = errorText(failure);
       submit.disabled = false;
@@ -3582,10 +3859,12 @@ function bindAssignmentActions(container, items, rerender) {
       description: "Students see the changes right away. Existing submissions are kept.",
       fields: `<div class="field"><label for="edit-assignment-title">Title</label><input id="edit-assignment-title" name="title" maxlength="120" required value="${escapeHtml(item.title)}"></div>
         <div class="field"><label for="edit-assignment-instructions">Instructions / reflection prompt</label><textarea id="edit-assignment-instructions" name="instructions" maxlength="5000" required>${escapeHtml(item.instructions)}</textarea></div>
-        <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date" value="${escapeHtml(item.open_date || "")}"></label><label class="field">Closes on (optional)<input name="dueDate" type="date" value="${escapeHtml(item.due_date || "")}"></label></div>`,
+        <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date" value="${escapeHtml(item.open_date || "")}"></label><label class="field">Closes on (optional)<input name="dueDate" type="date" value="${escapeHtml(item.due_date || "")}"></label></div>
+        ${attachmentEditor(item.files)}
+        <label class="field">Add attachments (${uploadHint})<input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png" multiple></label>`,
       submitLabel: "Save changes",
-      async onSubmit(values) {
-        await request(`/api/assignments/${encodeURIComponent(item.id)}`, { method: "PATCH", body: values });
+      async onSubmit(values, form) {
+        await request(`/api/assignments/${encodeURIComponent(item.id)}`, { method: "PATCH", body: new FormData(form) });
         showToast(`Saved "${values.title.trim()}".`);
         await rerender();
       }
@@ -3976,9 +4255,9 @@ async function renderStudentProgramTransfer(main) {
       ${data.open ? `<p class="subtle transfer-help">An admin reviews the request. If it is approved, your program changes right away.</p>` : ""}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Your requests</h2><p>${data.requests.length ? `${data.requests.length} request${data.requests.length === 1 ? "" : "s"}` : "No transfer requests yet."}</p></div></div>
-      ${data.requests.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Reason</th><th>Sent</th><th>Status</th><th>Review</th></tr></thead><tbody>${data.requests.map((item) => `<tr>
+      ${data.requests.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Reason</th><th>Sent</th><th>Status</th><th>Reviewed by</th><th>Remarks</th></tr></thead><tbody>${data.requests.map((item) => `<tr>
         <td>${transferMove(item.fromProgram, item.toProgram)}</td><td class="transfer-reason">${escapeHtml(item.reason)}${attachmentLinks(item.files)}</td><td>${escapeHtml(displayTimestamp(item.createdAt))}</td><td>${transferStatusBadge(item.status)}</td>
-        <td>${item.status === "approved" || item.status === "rejected" ? `${escapeHtml(item.reviewedByName || "—")}${item.reviewNote ? `<div class="subtle">${escapeHtml(item.reviewNote)}</div>` : ""}` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+        <td>${item.status === "approved" || item.status === "rejected" ? escapeHtml(item.reviewedByName || "—") : "—"}</td><td class="transfer-remarks">${escapeHtml(item.remarks || item.reviewNote || "—")}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">Requests you send will appear here with their status.</div>`}
     </section>`;
   const programSelect = document.getElementById("transfer-program");
@@ -4049,12 +4328,13 @@ async function renderProgramTransferReview(main) {
         : `<div class="empty">No transfer requests are waiting for review.</div>`}
     </section>
     <section class="panel"><div class="panel-head"><div><h2>Reviewed and cancelled</h2><p>${history.length} request${history.length === 1 ? "" : "s"}</p></div></div>
-      ${history.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Status</th><th>Reviewed by</th><th>Date</th></tr></thead><tbody>${history.map((item) => `<tr>
+      ${history.length ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Section</th><th>Request</th><th>Status</th><th>Reviewed by</th><th>Remarks</th><th>Date</th></tr></thead><tbody>${history.map((item) => `<tr>
         <td><div class="person">${escapeHtml(item.studentName)}</div><div class="subtle">${escapeHtml(item.username)}</div></td>
         <td>${escapeHtml(item.sectionName || "—")}</td>
         <td>${transferMove(item.fromProgram, item.toProgram)}</td>
         <td>${transferStatusBadge(item.status)}</td>
-        <td>${item.status === "cancelled" ? "Cancelled by student" : `${escapeHtml(item.reviewedByName || "—")}${item.reviewNote ? `<div class="subtle">${escapeHtml(item.reviewNote)}</div>` : ""}`}</td>
+        <td>${item.status === "cancelled" ? "Cancelled by student" : escapeHtml(item.reviewedByName || "—")}</td>
+        <td class="transfer-remarks">${escapeHtml(item.remarks || item.reviewNote || "—")}</td>
         <td>${escapeHtml(displayTimestamp(item.reviewedAt || item.createdAt))}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">Approved, rejected, and cancelled requests will appear here.</div>`}
     </section>`;
@@ -4078,7 +4358,7 @@ async function renderProgramTransferReview(main) {
           <div class="transfer-review-reason"><span>Reason</span><blockquote>${escapeHtml(item.reason)}</blockquote></div>
           <div class="transfer-review-files"><span>Supporting files</span>${item.files?.length ? attachmentLinks(item.files) : `<p class="subtle">No files attached.</p>`}</div>
           ${categoryWarning(item)}
-          <label class="field">Note to the student (optional)<textarea name="note" rows="2" maxlength="300" placeholder="Shown to the student with your decision"></textarea></label>
+          <label class="field">Remarks for the student (optional)<textarea name="remarks" rows="2" maxlength="300" placeholder="Shown to the student with your decision"></textarea></label>
         </div>`,
       submitLabel: "Approve transfer",
       onOpen(form) {
@@ -4099,7 +4379,7 @@ async function renderProgramTransferReview(main) {
         if (reject) reject.disabled = true;
         try {
           const approve = values.decision === "approved";
-          const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: values.decision, note: values.note } });
+          const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: values.decision, remarks: values.remarks } });
           showToast(approve ? `${result.student} moved to ${result.program}.${result.categoryCleared ? ` Category ${result.categoryCleared} removed.` : ""}` : `Transfer for ${result.student} rejected.`);
           await renderProgramTransferReview(main);
         } catch (failure) {
@@ -4122,7 +4402,7 @@ function downloadBlob(fileName, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-// ---------- Program list (CWTS, LTS, and ROTC) ----------
+// ---------- Program list ----------
 
 async function renderPrograms(main) {
   const users = await request("/api/users");
@@ -4150,11 +4430,29 @@ async function renderPrograms(main) {
       <label class="search-field" for="program-search">Search<input id="program-search" type="search" placeholder="Name, email, course, or school ID" autocomplete="off"></label>
       <label class="search-field" for="program-date">Sheet date<input id="program-date" type="date" value="${escapeHtml(today)}" required></label>
     </div>
-    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program (CWTS, LTS, and ROTC are never mixed) with its facilitator, the date, and each student's course, year, program, category, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
+    <p class="subtle program-sheet-note">The attendance sheet is an Excel file laid out for printing: one tab per section and program with its facilitator, the date, and each student's course, year, program, category, and email. TIME IN and TIME OUT are filled in from the app's records for the sheet date.${admin ? " After the sheet is filled in, import it in <strong>User management → Import students</strong> to update students, assign the facilitator, and record the times." : ""}</p></section>
     <section class="panel"><div class="panel-head"><div><h2 id="program-list-title">Program list</h2><p id="program-list-count"></p></div>
-      <div class="panel-actions program-actions"><button class="btn btn-primary btn-small program-sheet-all" type="button">${icons.download}<span>Download attendance sheet</span></button></div></div>
+      <div class="panel-actions program-actions">
+        ${admin ? `<button class="btn btn-secondary btn-small" id="add-program" type="button">Add program</button>` : ""}
+        <button class="btn btn-primary btn-small program-sheet-all" type="button">${icons.download}<span>Download attendance sheet</span></button></div></div>
       <div id="program-list"></div></section>`;
   let filtered = [];
+  main.querySelector("#add-program")?.addEventListener("click", () => openFormModal({
+    title: "Add program",
+    description: "The program will be available for enrollment, session times and transfer requests.",
+    fields: `<label class="field">Program code<input name="code" autocomplete="off" required minlength="2" maxlength="12" pattern="[A-Za-z][A-Za-z0-9\\-]{1,11}" placeholder="e.g. CWTS"></label>
+      <label class="field">Program name<input name="name" required minlength="2" maxlength="100"></label>`,
+    submitLabel: "Add program",
+    async onSubmit(values) {
+      const added = await request("/api/programs", { method: "POST", body: values });
+      setProgramList(await request("/api/programs"));
+      await renderPrograms(main);
+      const filter = main.querySelector("#program-filter");
+      filter.value = added.code;
+      filter.dispatchEvent(new Event("change"));
+      showToast(`${added.code} added to the program list.`);
+    }
+  }));
   const programOrder = (student) => Math.max(0, programList.indexOf(student.program || "CWTS"));
   const groupKey = (student) => `${student.section_name || "No section"}|${student.program || "CWTS"}`;
   const groupStudents = (list) => {
@@ -4651,15 +4949,27 @@ function studentRowsFromTable(table) {
 
 async function readStudentFile(file) {
   const name = file.name.toLowerCase();
+  if (!file.size) throw new Error("The selected file is empty. Select a completed CSV or Excel sheet.");
+  if (!/\.(xlsx?|csv)$/.test(name)) throw new Error("Invalid file. Select a .csv or .xlsx student list.");
   if (name.endsWith(".xls")) throw new Error("Old .xls files are not supported. In Excel, use Save As and choose .xlsx or .csv.");
   if (file.size > 5 * 1024 * 1024) throw new Error("The file is larger than 5 MB. Split it into smaller files.");
   if (name.endsWith(".xlsx")) {
-    const workbook = await parseXlsxSheets(await file.arrayBuffer());
+    let workbook;
+    try {
+      workbook = await parseXlsxSheets(await file.arrayBuffer());
+      if (!workbook.length) throw new Error();
+    } catch {
+      throw new Error("This Excel file could not be read. Save it as an unprotected .xlsx or .csv and try again.");
+    }
     const sheets = attendanceSheetsFromWorkbook(workbook);
     if (sheets.length) return { sheets };
     return studentRowsFromTable(workbook[0].rows);
   }
-  return studentRowsFromTable(parseCsvText(await file.text()));
+  const text = await file.text();
+  if (text.includes("\u0000") || text.startsWith("PK\u0003") || text.startsWith("%PDF-")) {
+    throw new Error("This file is not a CSV. Export the sheet as CSV UTF-8 and try again.");
+  }
+  return studentRowsFromTable(parseCsvText(text));
 }
 
 function openStudentImport(sections, onDone) {
@@ -4668,7 +4978,7 @@ function openStudentImport(sections, onDone) {
   root.innerHTML = `<section class="modal form-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="student-report-modal-head"><div><h2 id="import-title">Import students</h2><p class="subtle form-modal-description">Add many student accounts at once from an Excel (.xlsx) or CSV file. Nothing is saved until you review the preview and select Import.</p></div><button class="btn btn-secondary btn-small" type="button" data-close-import>Close</button></div>
     <details class="import-help"><summary>Which columns does the file need?</summary>
-      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (CWTS, LTS, or ROTC), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS. Sports is for CWTS or ROTC only.</p>
+      <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (${programList.join(", ")}), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS. Sports is for CWTS or ROTC only.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
       <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
       <button class="btn btn-secondary btn-small" type="button" data-import-template>Download a template</button>

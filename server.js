@@ -51,6 +51,19 @@ const programSchema = `
     name TEXT NOT NULL
   );
 `;
+// Keep existing access. Older sections with more than two staff need an admin
+// to confirm the pair in Sections before any additional assignment is allowed.
+const staffingMigration = `
+  WITH ranked AS (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY section_id ORDER BY id) AS position_number
+    FROM users u WHERE role = 'facilitator' AND section_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM users f WHERE f.section_id = u.section_id AND f.facilitator_slot IS NOT NULL)
+  )
+  UPDATE users SET facilitator_slot = CASE WHEN ranked.position_number = 1 THEN 'primary' ELSE 'substitute' END
+    FROM ranked WHERE users.id = ranked.id AND ranked.position_number <= 2;
+  CREATE UNIQUE INDEX IF NOT EXISTS section_facilitator_slot ON users(section_id, facilitator_slot)
+    WHERE role = 'facilitator' AND section_id IS NOT NULL;
+`;
 const schema = `
   ${programSchema}
   CREATE TABLE IF NOT EXISTS users (
@@ -295,6 +308,8 @@ const postgresSchema = `
   ALTER TABLE users ADD COLUMN IF NOT EXISTS course TEXT;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS year_level INTEGER;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS category TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS facilitator_slot TEXT;
+  ${staffingMigration}
   ALTER TABLE users DROP CONSTRAINT IF EXISTS users_program_check;
   CREATE UNIQUE INDEX IF NOT EXISTS users_student_number ON users (student_number);
   CREATE TABLE IF NOT EXISTS attendance (
@@ -805,6 +820,7 @@ const auditLabels = {
   "DELETE /api/scanner-permissions": "Revoked scanner access",
   "DELETE /api/scanner-permissions/:sectionId": "Revoked scanner access (admin)",
   "PATCH /api/unassigned-students/:id/section": "Added a student to a section",
+  "PUT /api/sections/:id/facilitators": "Updated section facilitators",
   "POST /api/sections": "Created a section",
   "PATCH /api/sections/:id": "Renamed a section",
   "DELETE /api/sections/:id": "Deleted a section",
@@ -1111,8 +1127,8 @@ async function ensureDemoAccounts() {
     const role = account.role;
     // OR IGNORE: several Vercel instances can start at once against the same shared database.
     await db.prepare(`
-      INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, created_at)
-      VALUES (?, ?, ?, ?, 'CWTS', ?, ?, ?)
+      INSERT INTO users (username, full_name, password_hash, role, program, section_id, facilitator_slot, qr_token, created_at)
+      VALUES (?, ?, ?, ?, 'CWTS', ?, ?, ?, ?)
       ON CONFLICT DO NOTHING
     `).run(
       account.username,
@@ -1120,6 +1136,7 @@ async function ensureDemoAccounts() {
       hashPassword(crypto.randomBytes(32).toString("hex")),
       role,
       role === "student" || role === "facilitator" ? sectionId : null,
+      role === "facilitator" ? "primary" : null,
       role === "student" ? crypto.randomBytes(24).toString("base64url") : null,
       databaseTimestamp()
     );
@@ -1334,6 +1351,7 @@ function facilitatorProfileRow(row, viewer) {
     id: row.id,
     name: row.full_name,
     email: row.username,
+    facilitatorSlot: row.facilitator_slot,
     sectionId: row.section_id,
     sectionName: row.section_name || "",
     bio: row.bio || "",
@@ -1349,14 +1367,14 @@ app.get("/api/facilitator-profiles", requireAuth, async (req, res) => {
   const admin = req.user.role === "admin";
   if (!admin && !req.user.sectionId) return res.json({ sectionName: "", facilitators: [] });
   const rows = await db.prepare(`
-    SELECT users.id, users.full_name, users.username, users.section_id, sections.name AS section_name,
+    SELECT users.id, users.full_name, users.username, users.section_id, users.facilitator_slot, sections.name AS section_name,
            facilitator_profiles.bio, facilitator_profiles.contact, facilitator_profiles.availability,
            facilitator_profiles.photo_file_id, facilitator_profiles.updated_at
     FROM users
     LEFT JOIN sections ON sections.id = users.section_id
     LEFT JOIN facilitator_profiles ON facilitator_profiles.user_id = users.id
     WHERE users.role = 'facilitator' ${admin ? "" : "AND users.section_id = ?"}
-    ORDER BY sections.name, users.full_name
+    ORDER BY sections.name, users.facilitator_slot, users.full_name
   `).all(...(admin ? [] : [req.user.sectionId]));
   res.json({
     sectionName: admin ? "" : (rows[0]?.section_name || req.user.sectionName || ""),
@@ -1467,7 +1485,7 @@ app.get("/api/scanner-permissions/all", requireAdmin, async (req, res) => {
     ORDER BY LOWER(sections.name)
   `).all();
   const facilitators = await db.prepare(`
-    SELECT section_id, full_name FROM users WHERE role = 'facilitator' AND section_id IS NOT NULL ORDER BY LOWER(full_name)
+    SELECT section_id, full_name, facilitator_slot FROM users WHERE role = 'facilitator' AND section_id IS NOT NULL ORDER BY facilitator_slot, LOWER(full_name)
   `).all();
   const studentCounts = await db.prepare(`
     SELECT section_id, COUNT(*) AS total FROM users WHERE role = 'student' AND section_id IS NOT NULL GROUP BY section_id
@@ -1477,6 +1495,7 @@ app.get("/api/scanner-permissions/all", requireAdmin, async (req, res) => {
       id: row.id,
       name: row.name,
       students: Number(studentCounts.find((count) => count.section_id === row.id)?.total || 0),
+      staff: facilitators.filter((person) => person.section_id === row.id).map((person) => ({ name: person.full_name, slot: person.facilitator_slot })),
       facilitators: facilitators.filter((person) => person.section_id === row.id).map((person) => person.full_name),
       permission: row.student_user_id ? {
         studentId: row.student_user_id,
@@ -1578,6 +1597,96 @@ async function sectionNameProblem(name, exceptId = null) {
   return null;
 }
 
+class StaffingError extends Error {}
+
+// Serialize changes across Vercel instances. SQLite already takes a write lock.
+async function changeStaff(callback) {
+  return db.transaction(async () => {
+    if (db.kind === "postgres") await db.prepare("SELECT pg_advisory_xact_lock(482114)").get();
+    return callback();
+  });
+}
+
+function sectionStaff(sectionId) {
+  return db.prepare(`SELECT id, full_name, facilitator_slot FROM users
+    WHERE role = 'facilitator' AND section_id = ? ORDER BY id`).all(sectionId);
+}
+
+async function verifyStaffRecord(user) {
+  const fresh = await db.prepare("SELECT section_id, role, facilitator_slot FROM users WHERE id = ?").get(user.id);
+  if (!fresh || fresh.role !== user.role || fresh.section_id !== user.section_id || fresh.facilitator_slot !== user.facilitator_slot) {
+    throw new StaffingError("This account has changed. Refresh and try again.");
+  }
+}
+
+async function checkDeparture(user) {
+  if (!user?.section_id || user.role !== "facilitator") return;
+  if (user.facilitator_slot === "primary" && (await sectionStaff(user.section_id)).length > 1) {
+    throw new StaffingError("Choose a new primary or remove the substitute in Sections before moving this facilitator.");
+  }
+}
+
+async function checkStaffing(user, sectionId, requestedSlot) {
+  const same = user?.role === "facilitator" && user.section_id === sectionId;
+  if (!same) await checkDeparture(user);
+  if (!sectionId) return null;
+  if (same && requestedSlot === undefined) return user.facilitator_slot;
+  const slot = requestedSlot ?? "primary";
+  if (!["primary", "substitute"].includes(slot)) throw new StaffingError("Choose primary or substitute.");
+  const others = (await sectionStaff(sectionId)).filter((person) => person.id !== user?.id);
+  if (others.some((person) => person.facilitator_slot === slot)) {
+    throw new StaffingError(`This section already has a ${slot} facilitator. Manage assignments in Sections.`);
+  }
+  if (others.some((person) => !person.facilitator_slot)) throw new StaffingError("Review existing facilitators in Sections first.");
+  if (slot === "substitute" && !others.some((person) => person.facilitator_slot === "primary")) {
+    throw new StaffingError("Assign a primary facilitator first.");
+  }
+  return slot;
+}
+
+// Replace both choices atomically, including swaps and promotion of a substitute.
+app.put("/api/sections/:id/facilitators", requireAdmin, async (req, res) => {
+  const sectionId = Number(req.params.id);
+  const { primaryId, substituteId, expected } = req.body || {};
+  const ids = [primaryId, substituteId];
+  if (!Number.isSafeInteger(sectionId) || ids.some((id) => id !== null && (!Number.isSafeInteger(id) || id < 1))) {
+    return res.status(400).json({ error: "Select a valid section and facilitator." });
+  }
+  if (substituteId && (!primaryId || primaryId === substituteId)) {
+    return res.status(400).json({ error: "Choose a primary facilitator and a different substitute." });
+  }
+  await changeStaff(async () => {
+    const section = await db.prepare("SELECT name FROM sections WHERE id = ?").get(sectionId);
+    if (!section) throw new StaffingError("This section no longer exists.");
+    const current = await sectionStaff(sectionId);
+    const snapshot = current.map((person) => [person.id, person.facilitator_slot]);
+    if (JSON.stringify(expected) !== JSON.stringify(snapshot)) {
+      throw new StaffingError("Assignments have changed. Refresh Sections and try again.");
+    }
+    const selected = [];
+    for (const [index, id] of ids.entries()) {
+      if (!id) continue;
+      const person = await db.prepare("SELECT id, full_name, role, section_id, facilitator_slot FROM users WHERE id = ?").get(id);
+      if (person?.role !== "facilitator") throw new StaffingError("Choose an existing facilitator account.");
+      if (person.section_id && person.section_id !== sectionId) {
+        if (req.body.moveFrom?.[id] !== person.section_id) throw new StaffingError("Confirm the move from the facilitator’s current section.");
+        await checkDeparture(person);
+        await db.prepare("DELETE FROM scanner_permissions WHERE granted_by_user_id = ?").run(id);
+      }
+      selected.push({ ...person, slot: index ? "substitute" : "primary" });
+    }
+    for (const person of current) {
+      if (!ids.includes(person.id)) await db.prepare("DELETE FROM scanner_permissions WHERE granted_by_user_id = ?").run(person.id);
+    }
+    await db.prepare("UPDATE users SET section_id = NULL, facilitator_slot = NULL WHERE role = 'facilitator' AND section_id = ?").run(sectionId);
+    for (const person of selected) {
+      await db.prepare("UPDATE users SET section_id = ?, facilitator_slot = ? WHERE id = ?").run(sectionId, person.slot, person.id);
+    }
+    req.audit = { details: `${section.name} · ${selected.map((p) => `${p.slot} – ${p.full_name}`).join(", ") || "Unassigned"}` };
+  });
+  res.json({ ok: true });
+});
+
 app.post("/api/sections", requireAdmin, async (req, res) => {
   const name = tidySectionName(typeof req.body?.name === "string" ? req.body.name : "");
   const problem = await sectionNameProblem(name);
@@ -1620,7 +1729,13 @@ app.post("/api/sections/merge", requireAdmin, async (req, res) => {
   if (!others.length) return res.status(409).json({ error: `${keep.name} has no duplicate sections to merge.` });
   const name = tidySectionName(keep.name);
   let movedStudents = 0;
-  await db.transaction(async () => {
+  await changeStaff(async () => {
+    let staffed = false;
+    for (const section of [keep, ...others]) {
+      if (!(await sectionStaff(section.id)).length) continue;
+      if (staffed) throw new StaffingError("Keep facilitators in just one of the duplicate sections before merging.");
+      staffed = true;
+    }
     const keptPermission = await db.prepare("SELECT section_id FROM scanner_permissions WHERE section_id = ?").get(keep.id);
     for (const other of others) {
       movedStudents += Number((await db.prepare("SELECT COUNT(*) AS count FROM users WHERE section_id = ? AND role = 'student'").get(other.id)).count);
@@ -1652,8 +1767,8 @@ app.delete("/api/sections/:id", requireAdmin, async (req, res) => {
     if (activities) parts.push(`delete its ${activities} activit${activities === 1 ? "y" : "ies"}`);
     return res.status(409).json({ error: `Before deleting ${section.name}, ${parts.join(" and ")}.` });
   }
-  await db.transaction(async () => {
-    await db.prepare("UPDATE users SET section_id = NULL WHERE section_id = ?").run(section.id);
+  await changeStaff(async () => {
+    await db.prepare("UPDATE users SET section_id = NULL, facilitator_slot = NULL WHERE section_id = ?").run(section.id);
     await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ?").run(section.id);
     await db.prepare("DELETE FROM sections WHERE id = ?").run(section.id);
   });
@@ -1676,7 +1791,7 @@ app.get("/api/users", requireAuth, async (req, res) => {
   }
   const users = await db.prepare(`
     SELECT users.id, users.username, users.full_name, users.role, users.program, users.section_id,
-           sections.name AS section_name, users.qr_token, users.student_number,
+           users.facilitator_slot, sections.name AS section_name, users.qr_token, users.student_number,
            users.last_name, users.first_name, users.middle_name, users.name_suffix, users.course, users.year_level, users.category,
            CASE WHEN scanner_permissions.student_user_id IS NULL THEN 0 ELSE 1 END AS can_scan
     FROM users LEFT JOIN sections ON sections.id = users.section_id
@@ -1755,7 +1870,7 @@ app.post("/api/users", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Enter a valid email, last name, first name, and a password of at least 10 characters. Middle name and suffix are optional." });
   }
   let numericSectionId = null;
-  if (role === "student" || role === "facilitator") {
+  if (role === "student" || (role === "facilitator" && sectionId != null && sectionId !== "")) {
     numericSectionId = isFacilitator ? req.user.sectionId : Number(sectionId);
     if (!Number.isInteger(numericSectionId) ||
         !await db.prepare("SELECT 1 FROM sections WHERE id = ?").get(numericSectionId)) {
@@ -1777,13 +1892,17 @@ app.post("/api/users", requireAuth, async (req, res) => {
   if (yearLevel === false) return res.status(400).json({ error: yearLevelRule });
   const qrToken = role === "student" ? crypto.randomBytes(24).toString("base64url") : null;
   try {
-    const result = await db.prepare(`
-      INSERT INTO users (username, full_name, password_hash, role, program, section_id, qr_token, student_number,
-                         last_name, first_name, middle_name, name_suffix, course, year_level, category, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      RETURNING id
-    `).run(username, fullName.trim(), hashPassword(password), role, role === "student" ? program : "CWTS", numericSectionId, qrToken, studentNumber,
-      ...namePartValues(body), course, yearLevel, category || null, databaseTimestamp());
+    const insert = async () => {
+      const slot = role === "facilitator" ? await checkStaffing(null, numericSectionId, body.facilitatorSlot) : null;
+      return db.prepare(`
+        INSERT INTO users (username, full_name, password_hash, role, program, section_id, facilitator_slot, qr_token, student_number,
+                           last_name, first_name, middle_name, name_suffix, course, year_level, category, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id
+      `).run(username, fullName.trim(), hashPassword(password), role, role === "student" ? program : "CWTS", numericSectionId, slot, qrToken, studentNumber,
+        ...namePartValues(body), course, yearLevel, category || null, databaseTimestamp());
+    };
+    const result = role === "facilitator" ? await changeStaff(insert) : await insert();
     req.audit = { details: `${fullName.trim()} (${username}) · ${role}` };
     res.status(201).json({ id: Number(result.lastInsertRowid), username, fullName: fullName.trim(), role, ...(role === "student" ? { program } : {}) });
   } catch (error) {
@@ -1839,17 +1958,18 @@ app.patch("/api/users/:id/section", requireAdmin, async (req, res) => {
   const userId = Number(req.params.id);
   const unassign = req.body?.sectionId === null || req.body?.sectionId === "";
   const sectionId = unassign ? null : Number(req.body?.sectionId);
-  const target = await db.prepare("SELECT id, role, section_id, full_name FROM users WHERE id = ?").get(userId);
+  const target = await db.prepare("SELECT id, role, section_id, facilitator_slot, full_name FROM users WHERE id = ?").get(userId);
   if (!target || target.role !== "facilitator") return res.status(404).json({ error: "Facilitator account not found." });
   const section = unassign ? null : Number.isInteger(sectionId) ? await db.prepare("SELECT name FROM sections WHERE id = ?").get(sectionId) : null;
   if (!unassign && !section) return res.status(400).json({ error: "Select a valid section." });
-  if (target.section_id !== sectionId) {
-    if (target.section_id) {
-      await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ? AND granted_by_user_id = ?")
-        .run(target.section_id, userId);
+  await changeStaff(async () => {
+    await verifyStaffRecord(target);
+    const slot = await checkStaffing(target, sectionId, req.body?.facilitatorSlot);
+    if (target.section_id !== sectionId) {
+      await db.prepare("DELETE FROM scanner_permissions WHERE granted_by_user_id = ?").run(userId);
     }
-    await db.prepare("UPDATE users SET section_id = ? WHERE id = ?").run(sectionId, userId);
-  }
+    await db.prepare("UPDATE users SET section_id = ?, facilitator_slot = ? WHERE id = ?").run(sectionId, slot, userId);
+  });
   req.audit = {
     action: unassign ? "Unassigned a facilitator" : "Assigned a facilitator",
     details: unassign ? target.full_name : `${target.full_name} → ${section.name}`
@@ -2102,11 +2222,13 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
   const sections = await db.prepare("SELECT id, name FROM sections").all();
   const sectionByName = new Map(sections.map((section) => [sectionKey(section.name), section]));
   const users = await db.prepare(`
-    SELECT id, username, full_name, role, program, section_id, course, year_level, student_number, category
+    SELECT id, username, full_name, role, program, section_id, facilitator_slot, course, year_level, student_number, category
     FROM users
   `).all();
   const students = users.filter((user) => user.role === "student");
   const facilitators = users.filter((user) => user.role === "facilitator");
+  const plannedSections = new Set();
+  const plannedFacilitators = new Set();
   const userByEmail = new Map(users.map((user) => [user.username.toLowerCase(), user]));
   const studentsByKey = new Map();
   students.forEach((student) => {
@@ -2182,7 +2304,14 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
         result.facilitator.items.push({ name: facilitator.full_name, status: "problem", message: "The section is missing, so the facilitator is not assigned." });
       } else if (section && facilitator.section_id === section.id) {
         result.facilitator.items.push({ name: facilitator.full_name, id: facilitator.id, status: "same", message: "Already assigned to this section." });
+      } else if (plannedSections.has(sectionKey(result.section)) || plannedFacilitators.has(facilitator.id)
+          || (section && facilitators.some((person) => person.section_id === section.id))
+          || (facilitator.section_id && facilitator.facilitator_slot === "primary" &&
+              facilitators.some((person) => person.id !== facilitator.id && person.section_id === facilitator.section_id))) {
+        result.facilitator.items.push({ name: facilitator.full_name, status: "problem", message: "Conflicting assignment. Choose the primary and optional substitute in Sections." });
       } else {
+        plannedSections.add(sectionKey(result.section));
+        plannedFacilitators.add(facilitator.id);
         const from = sections.find((item) => item.id === facilitator.section_id)?.name;
         result.facilitator.items.push({ name: facilitator.full_name, id: facilitator.id, status: "assign", previousSectionId: facilitator.section_id || null, message: from ? `Will move from ${from} to this section.` : "Will be assigned to this section." });
       }
@@ -2345,7 +2474,7 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
       row.passwordHash = await hashPasswordAsync(row.generatedPassword);
     }));
   }
-  await db.transaction(async () => {
+  await changeStaff(async () => {
     for (const entry of newSections.values()) {
       await db.prepare("INSERT INTO sections (name) VALUES (?) ON CONFLICT DO NOTHING").run(entry.name);
     }
@@ -2354,10 +2483,13 @@ app.post("/api/attendance-sheets/import", requireAdmin, async (req, res) => {
       const sectionId = sectionIds.get(sectionKey(sheet.section));
       if (!sectionId) continue;
       for (const entry of sheet.facilitator.items.filter((item) => item.status === "assign")) {
+        const person = facilitators.find((item) => item.id === entry.id);
+        await verifyStaffRecord(person);
+        await checkStaffing(person, sectionId, "primary");
         if (entry.previousSectionId) {
           await db.prepare("DELETE FROM scanner_permissions WHERE section_id = ? AND granted_by_user_id = ?").run(entry.previousSectionId, entry.id);
         }
-        await db.prepare("UPDATE users SET section_id = ? WHERE id = ? AND role = 'facilitator'").run(sectionId, entry.id);
+        await db.prepare("UPDATE users SET section_id = ?, facilitator_slot = 'primary' WHERE id = ? AND role = 'facilitator'").run(sectionId, entry.id);
         entry.status = "assigned";
       }
       for (const row of sheet.rows) {
@@ -2693,7 +2825,10 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
     return res.status(409).json({ error: "That school ID number is already used by another student." });
   }
   try {
-    await db.transaction(async () => {
+    const staffingChange = role === "facilitator" || user.role === "facilitator";
+    await (staffingChange ? changeStaff : db.transaction)(async () => {
+      await verifyStaffRecord(user);
+      const slot = staffingChange ? await checkStaffing(user, role === "facilitator" ? sectionId : null, body.facilitatorSlot) : null;
       // Scanner access belongs to a student in one section, and is granted by that section's facilitator.
       if (user.role === "student" && (role !== "student" || sectionId !== user.section_id)) {
         await db.prepare("DELETE FROM scanner_permissions WHERE student_user_id = ?").run(user.id);
@@ -2702,11 +2837,11 @@ app.patch("/api/users/:id", requireAdmin, async (req, res) => {
         await db.prepare("DELETE FROM scanner_permissions WHERE granted_by_user_id = ?").run(user.id);
       }
       await db.prepare(`
-        UPDATE users SET full_name = ?, username = ?, role = ?, program = ?, section_id = ?, student_number = ?,
+        UPDATE users SET full_name = ?, username = ?, role = ?, program = ?, section_id = ?, facilitator_slot = ?, student_number = ?,
                last_name = ?, first_name = ?, middle_name = ?, name_suffix = ?, course = ?, year_level = ?, category = ?,
                qr_token = CASE WHEN ? = 'student' AND (qr_token IS NULL OR qr_token = '') THEN ? ELSE qr_token END
         WHERE id = ?
-      `).run(fullName, username, role, role === "student" ? program : "CWTS", sectionId, studentNumber,
+      `).run(fullName, username, role, role === "student" ? program : "CWTS", sectionId, slot, studentNumber,
         ...nameParts, course, yearLevel, category || null,
         role, crypto.randomBytes(24).toString("base64url"), user.id);
     });
@@ -2748,7 +2883,9 @@ app.delete("/api/users/:id", requireAdmin, async (req, res) => {
   if (user.role === "admin" && await adminCount() <= 1) {
     return res.status(409).json({ error: "This is the only admin account and cannot be deleted." });
   }
-  await db.transaction(async () => {
+  await changeStaff(async () => {
+    await verifyStaffRecord(user);
+    await checkDeparture(user);
     // Keep records other people depend on: clear "reviewed by" links and hand over posted assignment files.
     await db.prepare("UPDATE attendance SET voided_by_user_id = NULL WHERE voided_by_user_id = ?").run(user.id);
     await db.prepare("UPDATE attendance_void_requests SET reviewed_by_user_id = NULL WHERE reviewed_by_user_id = ?").run(user.id);
@@ -4427,6 +4564,7 @@ app.get("/{*path}", async (req, res) => {
 });
 
 app.use((error, req, res, next) => {
+  if (error instanceof StaffingError) return res.status(409).json({ error: error.message });
   if (error instanceof AttachmentError) return res.status(400).json({ error: error.message });
   console.error(error);
   if (res.headersSent) return next(error);
@@ -4500,6 +4638,10 @@ async function ensurePostgresSchema() {
 // PostgreSQL databases are always created from the current schema.
 async function upgradeSqliteSchema() {
   const userColumns = await tableColumnNames("users");
+  if (!userColumns.has("facilitator_slot")) {
+    await db.executeMultiple("ALTER TABLE users ADD COLUMN facilitator_slot TEXT");
+  }
+  await db.executeMultiple(staffingMigration);
   if (!userColumns.has("program")) {
     await db.executeMultiple("ALTER TABLE users ADD COLUMN program TEXT NOT NULL DEFAULT 'CWTS'");
   }

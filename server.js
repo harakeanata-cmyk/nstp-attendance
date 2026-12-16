@@ -1295,6 +1295,35 @@ app.get("/api/me", requireAuth, async (req, res) => {
   res.json({ user: { ...req.user, canScan }, csrfToken: req.csrfToken, timeZone, programs: await listPrograms() });
 });
 
+// Count only work the signed-in user can act on. Avoid loading request bodies or files for the menu.
+app.get("/api/navigation-counts", requireAuth, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const { id, role, sectionId } = req.user;
+  if (role === "student") {
+    const today = sessionDateAndClock().date;
+    return res.json(await db.prepare(`
+      SELECT COUNT(*) AS submissions FROM assignments a
+      WHERE a.archived_at IS NULL AND (a.section_id IS NULL OR a.section_id = ?)
+        AND (a.open_date IS NULL OR a.open_date <= ?)
+        AND (a.due_date IS NULL OR a.due_date >= ?)
+        AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.assignment_id = a.id AND s.user_id = ?)
+    `).get(sectionId, today, today, id));
+  }
+  if (role === "admin") {
+    return res.json(await db.prepare(`
+      SELECT (SELECT COUNT(*) FROM excuse_requests WHERE status = 'pending') AS letters,
+             (SELECT COUNT(*) FROM program_transfer_requests WHERE status = 'pending') AS transfer
+    `).get());
+  }
+  if (role === "facilitator" && sectionId) {
+    return res.json(await db.prepare(`
+      SELECT COUNT(*) AS letters FROM excuse_requests e JOIN users u ON u.id = e.user_id
+      WHERE e.status = 'pending' AND u.section_id = ?
+    `).get(sectionId));
+  }
+  res.json({});
+});
+
 // Facilitator profiles: a photo, a short message, contact details, and consultation hours,
 // so students can recognize the facilitators of their section.
 const facilitatorProfileLimits = { bio: 500, contact: 150, availability: 150 };

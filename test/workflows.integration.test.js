@@ -861,7 +861,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(otherSectionReview.status, 403);
 
   const excuseLetter = new FormData();
-  excuseLetter.append("sessionDate", "2026-12-04");
+  excuseLetter.append("sessionDate", sessionDate);
   excuseLetter.append("reason", "I was ill.");
   excuseLetter.append("files", new Blob(["%PDF-1.4\nmedical note"], { type: "application/pdf" }), "excuse.pdf");
   const excuse = await studentClient.request("/api/excuses", { method: "POST", body: excuseLetter });
@@ -870,10 +870,58 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(facilitatorExcuses.data.length, 1);
   const excuseFile = await facilitatorClient.requestAsset(facilitatorExcuses.data[0].files[0].url);
   assert.equal(excuseFile.status, 200);
+  await t.test("new and edited letters follow Session times and the student's program", async () => {
+    const date = "2026-11-28";
+    const holiday = "2026-04-04"; // Black Saturday
+    const calendarDay = async (value) => (await studentClient.request(`/api/session-calendar?date=${value}`)).data.day;
+    const setOff = async (value, noSession, reason = "") => {
+      const response = await admin.request("/api/session-calendar", { method: "PUT", body: { date: value, noSession, reason } });
+      assert.equal(response.status, 200, response.data.error);
+    };
+    const editRoute = `/api/excuses/${excuse.data.id}`;
+    const letter = new FormData();
+    letter.set("reason", "Rescheduled");
+    letter.set("files", excuseLetter.get("files"));
+    const blocked = async (value, message) => {
+      letter.set("sessionDate", value);
+      for (const [route, method] of [["/api/excuses", "POST"], [editRoute, "PUT"]]) {
+        const response = await studentClient.request(route, { method, body: letter });
+        assert.equal(response.status, 400);
+        assert.match(response.data.error, message);
+      }
+    };
+    await blocked("2026-12-04", /Saturday/);
+    await blocked("2026-12-12", /on or before today/);
+    await blocked(holiday, /Black Saturday/);
+    const saved = await admin.request("/api/session-schedule", { method: "PUT", body: {
+      date, program: "LTS", checkInStart: "07:15", onTimeUntil: "08:00", checkOutStart: "10:30", checkOutEnd: "11:45"
+    } });
+    assert.equal(saved.status, 200, saved.data.error);
+    const day = await calendarDay(date);
+    assert.equal(day.program, "LTS");
+    assert.equal(day.schedule.checkInStart, "07:15");
+    assert.equal(day.schedule.checkOutEnd, "11:45");
+    await setOff(date, true, "School event");
+    assert.equal((await calendarDay(date)).session, false);
+    await blocked(date, /School event/);
+    assert.equal((await studentClient.request("/api/excuses")).data[0].session_date, sessionDate);
+    await setOff(date, false);
+    assert.equal((await calendarDay(date)).session, true);
+    await setOff(holiday, false);
+    assert.equal((await calendarDay(holiday)).source, "held");
+    letter.set("sessionDate", holiday);
+    letter.delete("files");
+    assert.equal((await studentClient.request(editRoute, { method: "PUT", body: letter })).status, 200);
+    await setOff(holiday, true);
+    assert.equal((await studentClient.request(editRoute, { method: "PUT", body: letter })).status, 400);
+    letter.set("sessionDate", sessionDate);
+    letter.set("reason", excuseLetter.get("reason"));
+    assert.equal((await studentClient.request(editRoute, { method: "PUT", body: letter })).status, 200);
+  });
   await t.test("only the owner can edit a pending excuse letter and must retain a valid attachment", async () => {
     const route = `/api/excuses/${excuse.data.id}`;
     const edit = new FormData();
-    edit.set("sessionDate", "2026-12-04");
+    edit.set("sessionDate", sessionDate);
     edit.set("reason", "Corrected reason");
     edit.set("removeFile", facilitatorExcuses.data[0].files[0].id);
     assert.equal((await studentBClient.request(route, { method: "PUT", body: edit })).status, 409);
@@ -897,7 +945,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(duplicateExcuse.status, 409);
 
   const rejectedLetter = new FormData();
-  rejectedLetter.append("sessionDate", "2026-12-03");
+  rejectedLetter.append("sessionDate", "2026-11-28");
   rejectedLetter.append("reason", "Another reason.");
   rejectedLetter.append("files", new Blob(["%PDF-1.4\nnote"], { type: "application/pdf" }), "note.pdf");
   const rejectedExcuse = await studentClient.request("/api/excuses", { method: "POST", body: rejectedLetter });

@@ -126,15 +126,17 @@ test("students can request a program transfer only within two weeks of enrollmen
     form.append("toProgram", "ROTC");
     form.append("reason", "Sent on the last day.");
     form.append("files", new Blob([pdf], { type: "application/pdf" }), "medical-certificate.pdf");
+    form.append("files", new Blob(["Student,Section"]), "roster.csv");
     const late = await student("POST", "/api/program-transfers", form);
     assert.equal(late.status, 201);
-    assert.equal(late.data.files, 1);
+    assert.equal(late.data.files, 2);
 
     const mine = (await student("GET", "/api/program-transfers")).data.requests.find((item) => item.id === late.data.id);
-    assert.equal(mine.files.length, 1);
+    assert.equal(mine.files.length, 2);
     assert.equal(mine.files[0].name, "medical-certificate.pdf");
     const reviewList = (await admin("GET", "/api/program-transfers")).data.requests.find((item) => item.id === late.data.id);
-    assert.equal(reviewList.files.length, 1);
+    assert.equal(reviewList.files.length, 2);
+    assert.equal((await admin("GET", mine.files[1].url)).bytes.toString(), "Student,Section");
     const fileUrl = mine.files[0].url;
     assert.deepEqual((await student("GET", fileUrl)).bytes, pdf);
     assert.equal((await admin("GET", fileUrl)).status, 200);

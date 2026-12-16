@@ -112,6 +112,8 @@ function createClient(baseUrl) {
       return {
         status: response.status,
         contentType: response.headers.get("content-type"),
+        disposition: response.headers.get("content-disposition"),
+        sniffing: response.headers.get("x-content-type-options"),
         body: await response.arrayBuffer()
       };
     },
@@ -947,7 +949,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   const rejectedLetter = new FormData();
   rejectedLetter.append("sessionDate", "2026-11-28");
   rejectedLetter.append("reason", "Another reason.");
-  rejectedLetter.append("files", new Blob(["%PDF-1.4\nnote"], { type: "application/pdf" }), "note.pdf");
+  rejectedLetter.append("files", new Blob(["Date,Reason\nSaturday,Illness"]), "note.csv");
   const rejectedExcuse = await studentClient.request("/api/excuses", { method: "POST", body: rejectedLetter });
   assert.equal(rejectedExcuse.status, 201);
   const rejectDecision = await facilitatorClient.request(`/api/excuses/${rejectedExcuse.data.id}`, {
@@ -1109,6 +1111,47 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     assert.notEqual(copies[0].id, copies[1].id);
     assert.equal(copies[1].name, "revision.pdf");
     assert.equal((await studentClient.requestAsset(lastFile.url)).status, 200);
+  });
+
+  await t.test("mixed attachments download unchanged and all five can be kept on revision", async () => {
+    const { createZip } = require("../nas-archive");
+    const workbook = createZip([{ name: "xl/workbook.xml", content: "<workbook/>" }]);
+    const form = new FormData();
+    form.set("title", "Course files");
+    form.set("instructions", "Return the worksheet.");
+    form.set("files", new Blob([]), "empty.docx");
+    assert.equal((await facilitatorClient.request("/api/assignments", { method: "POST", body: form })).status, 400);
+    form.set("files", new Blob([workbook], { type: "application/octet-stream" }), "Peña.XLSX");
+    const created = await facilitatorClient.request("/api/assignments", { method: "POST", body: form });
+    assert.equal(created.status, 201, created.data.error);
+    const assignment = (await studentClient.request("/api/assignments")).data.find((row) => row.id === created.data.id);
+    const [sheet] = assignment.files;
+    assert.equal(sheet.name, "Peña.XLSX");
+    const asset = await studentClient.requestAsset(sheet.url);
+    assert.deepEqual(Buffer.from(asset.body), workbook);
+    assert.equal(asset.contentType, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    assert.match(asset.disposition, /^attachment;/);
+    assert.equal((await studentBClient.requestAsset(sheet.url)).status, 403);
+    const response = new FormData();
+    response.set("content", "See my files.");
+    const names = ["grades.xls", "notes.docx", "slides.pptx", "work.zip", "custom.project"];
+    for (const name of names) response.append("files", new Blob([name], { type: "text/html" }), name);
+    const route = `/api/assignments/${assignment.id}`;
+    const history = async () => (await studentClient.request(route + "/history")).data.at(-1).files;
+    assert.equal((await studentClient.request(route + "/submissions", { method: "POST", body: response })).status, 200);
+    const files = await history();
+    const other = await facilitatorClient.requestAsset(files.at(-1).url);
+    assert.equal(other.contentType, "application/octet-stream");
+    assert.equal(other.sniffing, "nosniff");
+    assert.match(other.disposition, /^attachment;/);
+    assert.equal(Buffer.from(other.body).toString(), names.at(-1));
+    response.delete("files");
+    for (const file of files) response.append("keepFile", file.id);
+    assert.equal((await studentClient.request(route + "/submissions", { method: "POST", body: response })).status, 200);
+    assert.deepEqual((await history()).map((file) => file.name), names);
+    const photo = new FormData();
+    photo.set("photo", new Blob([workbook]), "profile.xlsx");
+    assert.equal((await facilitatorClient.request("/api/facilitator-profile", { method: "PUT", body: photo })).status, 400);
   });
 
   await t.test("custom programs work across rosters, schedules, transfers and reports", async () => {

@@ -876,7 +876,9 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
 .saturday-picker { display: inline-flex; align-items: stretch; gap: 4px; }
 .saturday-picker .date-input, .saturday-picker input[type="date"] { min-width: 150px; }
 .saturday-step { display: inline-grid; width: 34px; flex: none; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--text-soft); background: var(--paper); cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
-.saturday-step:hover { border-color: var(--line-strong); color: var(--ink); background: var(--hover-soft); }
+.excuse-date { max-width: 320px; }
+.saturday-step:disabled { opacity: .45; cursor: not-allowed; }
+.saturday-step:hover:enabled { border-color: var(--line-strong); color: var(--ink); background: var(--hover-soft); }
 .saturday-step:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 45%, transparent); outline-offset: 2px; }
 .saturday-step .ui-icon { width: 16px; height: 16px; }
 .field .saturday-picker { display: flex; }

@@ -323,16 +323,16 @@ function longDate(date) {
 }
 
 // Turns a date field into a Saturday picker: the calendar offers Saturdays only (step of 7 days from
-// a Saturday), a typed weekday moves to the nearest Saturday, and arrow buttons step a week at a time.
+// a Saturday), a typed weekday normally moves to the nearest Saturday, and arrow buttons step a week at a time.
 // Call it before adding the field's own change handler, so that handler sees the Saturday.
-function makeSaturdayOnly(input) {
+function makeSaturdayOnly(input, { snap = true } = {}) {
   if (!input || input.dataset.saturdayOnly) return;
   input.dataset.saturdayOnly = "true";
   input.min = "2000-01-01";
   input.step = "7";
   input.title = "NSTP sessions are held on Saturdays.";
   input.addEventListener("change", () => {
-    if (!input.value || isSaturday(input.value)) return;
+    if (!snap || !input.value || isSaturday(input.value)) return;
     const moved = nearestSaturday(input.value);
     input.value = moved;
     showToast(`Sessions are on Saturdays, so the date was set to ${longDate(moved)}.`);
@@ -355,7 +355,16 @@ function makeSaturdayOnly(input) {
     return button;
   };
   input.parentNode.insertBefore(wrap, input);
-  wrap.append(step(-7, "Previous Saturday", '<path d="m15 18-6-6 6-6"/>'), input, step(7, "Next Saturday", '<path d="m9 18 6-6-6-6"/>'));
+  const previous = step(-7, "Previous Saturday", '<path d="m15 18-6-6 6-6"/>');
+  const next = step(7, "Next Saturday", '<path d="m9 18 6-6-6-6"/>');
+  wrap.append(previous, input, next);
+  const updateBounds = () => {
+    const base = saturdayOnOrBefore(input.value || state.today);
+    previous.disabled = shiftDays(base, -7) < input.min;
+    next.disabled = Boolean(input.max && shiftDays(base, 7) > input.max);
+  };
+  input.addEventListener("change", updateBounds);
+  updateBounds();
 }
 
 function displayTime(time) {
@@ -3518,6 +3527,61 @@ async function renderAssignments(main) {
 // Excuse letter decisions are shown as Excused / Unexcused (stored as approved / rejected).
 const excuseStatusLabels = { pending: "Pending", approved: "Excused", rejected: "Unexcused" };
 
+function excuseDateField(date) {
+  const id = date ? "edit-excuse-date" : "excuse-date";
+  return `<div class="field excuse-date">
+    <label for="${id}">Attendance date (Saturday)</label>
+    <input id="${id}" name="sessionDate" type="date" aria-describedby="${id}-status" value="${escapeHtml(date || saturdayOnOrBefore(state.today))}" max="${escapeHtml(state.today)}" required>
+  </div>
+  <div id="${id}-status" class="session-day" role="status" aria-live="polite"></div>`;
+}
+
+function bindExcuseDate(form) {
+  const input = form.elements.sessionDate;
+  const box = form.querySelector(".session-day");
+  const submit = form.querySelector('button[type="submit"]');
+  // Never silently move an excuse letter to a different date, including older weekday letters.
+  makeSaturdayOnly(input, { snap: false });
+  let revision = 0;
+  function show(title, detail, available = false) {
+    submit.disabled = !available;
+    input.setCustomValidity(available ? "" : title);
+    box.className = `session-day ${available ? "is-session" : "is-off"}`;
+    box.innerHTML = `<div class="session-day-text"><span class="session-day-dot" aria-hidden="true"></span>
+      <div><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span></div></div>`;
+  }
+  async function checkDate() {
+    const current = ++revision;
+    const date = input.value;
+    if (!isSaturday(date) || date > input.max || date < input.min) {
+      show("Choose a Saturday session", "Select a Saturday on or before today.");
+      return;
+    }
+    show("Checking session…", longDate(date));
+    try {
+      const { day, today } = await request(`/api/session-calendar?date=${encodeURIComponent(date)}`);
+      if (current !== revision || input.value !== date) return;
+      if (!day.session || date > today) {
+        show(`No session · ${longDate(date)}`, day.reason || "Choose another Saturday.");
+        return;
+      }
+      const { checkInStart, checkOutEnd } = day.schedule;
+      const hours = `${displayTime(checkInStart)} – ${displayTime(checkOutEnd)}`;
+      show(`${day.program} · ${longDate(date)}`, day.holiday ? `${hours} · Session held on ${day.holiday}` : hours, true);
+    } catch (error) {
+      if (current !== revision || input.value !== date) return;
+      show("Could not check this session", errorText(error));
+      box.insertAdjacentHTML("beforeend", '<button type="button" class="btn btn-secondary btn-small">Try again</button>');
+      box.querySelector("button").addEventListener("click", checkDate);
+    }
+  }
+  input.addEventListener("change", () => {
+    form.querySelector(".form-error").textContent = "";
+    checkDate();
+  });
+  checkDate();
+}
+
 async function renderExcuses(main) {
   const student = state.user.role === "student";
   const admin = state.user.role === "admin";
@@ -3530,7 +3594,7 @@ async function renderExcuses(main) {
   const standalone = state.activeView === "letters";
   main.innerHTML = `${standalone ? heading("Excuse letters", description) : `<div class="submission-section-heading"><h2>Excuse letters</h2><p>${description}</p></div>`}
     ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>${uploadHint}. A request does not automatically change an attendance record.</p></div></div>
-      <form id="excuse-form"><div class="field-row"><label class="field">Attendance date<input name="sessionDate" type="date" max="${escapeHtml(state.today)}" required></label></div>
+      <form id="excuse-form">${excuseDateField()}
         <div class="field"><label>Reason</label><textarea name="reason" maxlength="2000" required></textarea></div>
         <div class="field"><label>Excuse letter attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
         <div id="excuse-message" class="form-error"></div><button class="btn btn-primary" type="submit">Submit for review</button>
@@ -3546,11 +3610,13 @@ async function renderExcuses(main) {
         ${!student && item.status === "pending" ? `<div class="toolbar" style="margin-top:12px"><button class="btn btn-primary btn-small" data-review-excuse="${item.id}" data-status="approved">Excused</button><button class="btn btn-danger btn-small" data-review-excuse="${item.id}" data-status="rejected">Unexcused</button></div>` : ""}
       </article>`).join("")}</div>` : `<div class="empty">${student ? "You have not submitted any excuse letters." : "There are no excuse letters waiting for review."}</div>`}
     </section>`;
+  if (student) bindExcuseDate(main.querySelector("#excuse-form"));
   main.querySelectorAll("[data-edit-letter]").forEach((button) => button.addEventListener("click", () => {
     const item = requests.find((letter) => String(letter.id) === button.dataset.editLetter);
     openFormModal({
       title: "Edit excuse letter",
-      fields: `<label class="field">Attendance date<input type="date" name="sessionDate" value="${escapeHtml(item.session_date)}" max="${escapeHtml(state.today)}" required></label>
+      onOpen: bindExcuseDate,
+      fields: `${excuseDateField(item.session_date)}
         <label class="field">Reason<textarea name="reason" maxlength="2000" required>${escapeHtml(item.reason)}</textarea></label>
         ${attachmentEditor(item.files)}
         <label class="field">Add supporting files (${uploadHint})<input type="file" name="files" accept=".pdf,.jpg,.jpeg,.png" multiple></label>`,

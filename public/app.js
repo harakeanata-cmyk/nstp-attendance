@@ -1387,7 +1387,7 @@ function facilitatorCard(person, { showSection = false } = {}) {
     ${facilitatorAvatar(person)}
     <div class="facilitator-info">
       <div class="facilitator-name-row"><h3>${escapeHtml(person.name)}</h3>${person.isMe ? `<span class="badge">You</span>` : ""}</div>
-      <div class="facilitator-role">Facilitator${showSection || person.isMe ? ` · ${escapeHtml(person.sectionName || "No section")}` : ""}</div>
+      <div class="facilitator-role">${staffLabel(person.facilitatorSlot)}${showSection || person.isMe ? ` · ${escapeHtml(person.sectionName || "No section")}` : ""}</div>
       ${person.email.includes("@") ? `<a class="facilitator-email" href="mailto:${escapeHtml(person.email)}">${escapeHtml(person.email)}</a>` : `<span class="facilitator-email">${escapeHtml(person.email)}</span>`}
       ${person.bio ? `<p class="facilitator-bio">${escapeHtml(person.bio)}</p>` : ""}
       ${details.length ? `<dl class="facilitator-details">${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : ""}
@@ -3143,7 +3143,7 @@ async function renderAdminScannerAccess(main, loaded = null) {
       </div>
       ${shown.length ? `<div class="table-wrap"><table class="scanner-access-table"><thead><tr><th>Section</th><th>Facilitator</th><th>Student scanner</th><th>Granted</th><th>Action</th></tr></thead><tbody>${shown.map((section) => `<tr>
         <td data-label="Section"><div class="person">${escapeHtml(section.name)}</div><div class="cell-sub">${section.students} student${section.students === 1 ? "" : "s"}</div></td>
-        <td data-label="Facilitator">${section.facilitators.length ? section.facilitators.map(escapeHtml).join("<br>") : `<span class="subtle">No facilitator</span>`}</td>
+        <td data-label="Facilitator">${section.facilitators.length ? (section.staff || section.facilitators.map((name) => ({ name }))).map((person) => `${escapeHtml(person.name)} <span class="subtle">· ${staffLabel(person.slot)}</span>`).join("<br>") : `<span class="subtle">No facilitator</span>`}</td>
         <td data-label="Student scanner">${section.permission
           ? `<div class="person">${escapeHtml(section.permission.name)}</div><div class="cell-sub">${escapeHtml(section.permission.email)}${section.permission.studentNumber ? ` · ID ${escapeHtml(section.permission.studentNumber)}` : ""}</div>`
           : `<span class="badge not-yet">Not assigned</span>`}</td>
@@ -3265,7 +3265,7 @@ async function renderRoster(main) {
           <p class="subtle category-hint">Catechism is under LTS; Socio-cultural and Working student are under CWTS; Sports is under CWTS or ROTC.</p>
         </div>
         <div class="field-row">
-        <div class="field" id="account-section-field"><label>Section</label><select name="sectionId" id="account-section" required>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
+        <div class="field" id="account-section-field"><label for="account-section">Section</label><select name="sectionId" id="account-section" required><option value="" hidden disabled data-assign-later>Assign later in Sections</option>${sections.length ? sections.map((section) => `<option value="${section.id}">${escapeHtml(section.name)}</option>`).join("") : '<option value="">Create a section first</option>'}</select></div>
           <label class="field" id="account-student-number-field">School ID number (optional)<input name="studentNumber" maxlength="30" autocomplete="off" placeholder="Number under the ID card barcode"></label>
         </div>
         <div class="field-row" id="account-course-row">
@@ -3305,7 +3305,7 @@ async function renderRoster(main) {
   const accountRows = users.map((user) => `<tr data-user-id="${escapeHtml(user.id)}" data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
     <td><div class="directory-person"><strong>${escapeHtml(user.full_name)}</strong><span>${escapeHtml(user.username)}</span></div></td>
     <td>${admin ? `<span class="badge">${escapeHtml(user.role)}</span>` : ""}${user.role === "student" ? `<span class="directory-sub">${escapeHtml(user.program || "CWTS")}${user.category ? ` · ${escapeHtml(user.category)}` : ""}</span>` : ""}</td>
-    <td>${escapeHtml(user.section_name || "—")}</td>
+    <td>${escapeHtml(user.section_name || "—")}${user.role === "facilitator" && user.section_id ? `<span class="directory-sub">${staffLabel(user.facilitator_slot)}</span>` : ""}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `${user.student_number ? `<span class="school-id is-locked" title="Saved school ID numbers cannot be edited or removed">${icons.lock}${escapeHtml(user.student_number)}</span>` : `<span class="school-id">Not set</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}">Add</button>`}` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
     <td><details class="directory-actions"><summary aria-label="Actions for ${escapeHtml(user.full_name)}">Actions</summary><div class="directory-buttons">
@@ -3322,7 +3322,7 @@ async function renderRoster(main) {
   const facilitatorRows = facilitators.map((facilitator) => `<tr>
     <td><span class="person">${escapeHtml(facilitator.full_name)}</span></td>
     <td>${escapeHtml(facilitator.username)}</td>
-    <td>${escapeHtml(facilitator.section_name || "No section assigned")}</td>
+    <td>${escapeHtml(facilitator.section_name || "No section assigned")}${facilitator.section_id ? ` · ${staffLabel(facilitator.facilitator_slot)}` : ""}</td>
   </tr>`).join("");
   const facilitatorPanel = admin ? `<section class="panel"><div class="panel-head"><div><h2>Facilitators and sections</h2><p>Assign, move, or unassign facilitators on the Sections page.</p></div><span class="badge">${facilitators.length} facilitator${facilitators.length === 1 ? "" : "s"}</span></div>
       ${facilitators.length ? `<div class="table-wrap"><table><thead><tr><th>Facilitator</th><th>Username</th><th>Assigned section</th></tr></thead><tbody>${facilitatorRows}</tbody></table></div>` : `<div class="empty">No facilitator accounts yet. Create a facilitator account above.</div>`}
@@ -3382,7 +3382,14 @@ async function renderRoster(main) {
     const createUserButton = document.getElementById("create-user-button");
     const updateAccountFields = () => {
       sectionField.classList.toggle("hidden", role.value === "admin");
-      sectionSelect.required = role.value !== "admin";
+      sectionSelect.required = role.value === "student";
+      const later = sectionSelect.querySelector("[data-assign-later]");
+      later.hidden = later.disabled = role.value !== "facilitator";
+      for (const option of sectionSelect.options) {
+        if (option.value) option.disabled = role.value === "facilitator" && facilitators.some((person) => person.section_id === Number(option.value));
+      }
+      if (role.value === "facilitator") sectionSelect.selectedIndex = 0;
+      else if (!sectionSelect.value) sectionSelect.selectedIndex = 1;
       programField.classList.toggle("hidden", role.value !== "student");
       document.getElementById("account-student-number-field").classList.toggle("hidden", role.value !== "student");
       document.getElementById("account-course-row").classList.toggle("hidden", role.value !== "student");
@@ -3579,6 +3586,77 @@ function bindSectionNameHint(input, hint, sections, exceptId = null) {
   update();
 }
 
+function staffLabel(slot) {
+  if (slot === "substitute") return "Substitute teacher";
+  if (slot === "primary") return "Primary facilitator";
+  return "Facilitator";
+}
+
+function editSectionStaff(section, facilitators, refresh) {
+  const current = facilitators.filter((person) => person.section_id === section.id).sort((a, b) => a.id - b.id);
+  const nameCounts = new Map();
+  for (const person of facilitators) nameCounts.set(person.full_name, (nameCounts.get(person.full_name) || 0) + 1);
+  const options = (slot) => facilitators.map((person) => {
+    const selected = person.section_id === section.id && person.facilitator_slot === slot;
+    const source = person.section_id && person.section_id !== section.id ? ` · ${person.section_name}` : "";
+    const account = nameCounts.get(person.full_name) > 1 ? ` (${person.username})` : "";
+    return `<option value="${person.id}" ${selected ? "selected" : ""}>${escapeHtml(person.full_name + account + source)}</option>`;
+  }).join("");
+  openFormModal({
+    title: `Facilitators · ${section.name}`,
+    description: "Choose one primary facilitator. The optional substitute has the same section access until removed.",
+    fields: `<label class="field">Primary facilitator<select name="primaryId">
+        <option value="">Unassigned</option>${options("primary")}</select></label>
+      <label class="field">Substitute teacher (optional)<select name="substituteId">
+        <option value="">No substitute</option>${options("substitute")}</select></label>
+      <button type="button" class="link-button" data-swap-staff>Swap roles</button>
+      <div class="staff-changes" role="status"></div>
+      <label class="staff-confirm hidden"><input type="checkbox" name="confirmMove"> Confirm these access changes</label>`,
+    submitLabel: "Save assignments",
+    onOpen(form) {
+      const { primaryId, substituteId, confirmMove } = form.elements;
+      const swap = form.querySelector("[data-swap-staff]");
+      function update() {
+        if (!primaryId.value || primaryId.value === substituteId.value) substituteId.value = "";
+        substituteId.disabled = !primaryId.value;
+        for (const option of substituteId.options) option.disabled = Boolean(option.value && option.value === primaryId.value);
+        swap.hidden = !substituteId.value;
+        const ids = [Number(primaryId.value), Number(substituteId.value)];
+        const changes = [];
+        for (const person of facilitators) {
+          if (!person.section_id) continue;
+          if (person.section_id === section.id && !ids.includes(person.id)) changes.push(`${person.full_name} will lose access to ${section.name}.`);
+          if (person.section_id !== section.id && ids.includes(person.id)) changes.push(`${person.full_name} will move from ${person.section_name} to ${section.name}.`);
+        }
+        if (changes.length) changes.push("Scanner permissions they granted in their previous section will be revoked.");
+        form.querySelector(".staff-changes").textContent = changes.join(" ");
+        confirmMove.checked = false;
+        confirmMove.required = Boolean(changes.length);
+        confirmMove.closest("label").classList.toggle("hidden", !changes.length);
+      }
+      swap.addEventListener("click", () => {
+        [primaryId.value, substituteId.value] = [substituteId.value, primaryId.value];
+        update();
+      });
+      primaryId.addEventListener("change", update);
+      substituteId.addEventListener("change", update);
+      update();
+    },
+    async onSubmit(values) {
+      const primaryId = Number(values.primaryId) || null;
+      const substituteId = Number(values.substituteId) || null;
+      const moves = facilitators.filter((person) => [primaryId, substituteId].includes(person.id) && person.section_id && person.section_id !== section.id);
+      await request(`/api/sections/${section.id}/facilitators`, { method: "PUT", body: {
+        primaryId, substituteId,
+        expected: current.map((person) => [person.id, person.facilitator_slot]),
+        moveFrom: Object.fromEntries(moves.map((person) => [person.id, person.section_id]))
+      } });
+      await refresh();
+      showToast(`Saved facilitators for ${section.name}.`);
+    }
+  });
+}
+
 async function renderSections(main) {
   const [sections, users] = await Promise.all([
     request("/api/sections"),
@@ -3595,23 +3673,21 @@ async function renderSections(main) {
       ${duplicateGroups.length ? `<div class="section-duplicate-note" role="note"><div><strong>Duplicate sections found</strong><span>These were made before section names were checked. They differ only in spaces or capital letters, so they are the same section. Merge them to move every student, facilitator, and activity into one.</span></div>
         <ul class="section-duplicate-list">${duplicateGroups.map((group, index) => `<li><span>${group.map((section) => `<strong>${escapeHtml(section.name)}</strong> (${section.student_count} student${section.student_count === 1 ? "" : "s"})`).join(" and ")}</span><button class="btn btn-primary btn-small" type="button" data-merge-sections="${index}">Merge into one</button></li>`).join("")}</ul></div>` : ""}
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Assign facilitators below; an existing assignment will move to the selected section.</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>All sections</h2><p>${sections.length} section${sections.length === 1 ? "" : "s"} · Each section can have one primary facilitator and one optional substitute teacher.</p></div></div>
       ${sections.length ? `<div class="section-grid">${sections.map((section) => {
     const assignedFacilitators = facilitators.filter((facilitator) => facilitator.section_id === section.id);
-    const enrolledStudents = users.filter((user) => user.role === "student" && user.section_id === section.id);
-    const facilitatorOptions = facilitators.map((facilitator) => `<option value="${facilitator.id}">${escapeHtml(facilitator.full_name)} · ${facilitator.section_name ? `currently ${escapeHtml(facilitator.section_name)}` : "unassigned"}</option>`).join("");
-    const assignmentControl = facilitators.length
-      ? `<form class="section-facilitator-form" data-section-facilitator="${section.id}">
-          <label for="section-facilitator-${section.id}">Assign facilitator</label>
-          <select id="section-facilitator-${section.id}" name="facilitatorId" required><option value="" disabled selected>Select a facilitator</option>${facilitatorOptions}</select>
-          <button class="btn btn-secondary btn-small" type="submit">Assign to section</button>
-          <div class="form-error" role="alert"></div>
-        </form>`
-      : `<p class="section-facilitator-empty">Create a facilitator account in People first.</p>`;
+    const primary = assignedFacilitators.find((person) => person.facilitator_slot === "primary");
+    const substitute = assignedFacilitators.find((person) => person.facilitator_slot === "substitute");
+    const extras = assignedFacilitators.filter((person) => !person.facilitator_slot);
     return `<article class="section-card"><button class="section-card-summary" type="button" data-section-details="${section.id}" aria-label="View ${escapeHtml(section.name)} section details"><strong>${escapeHtml(section.name)}</strong><span>${section.student_count} student${section.student_count === 1 ? "" : "s"}</span></button>
       <div class="row-actions section-card-actions"><button class="btn btn-secondary btn-small" type="button" data-rename-section="${section.id}">Rename</button><button class="btn btn-danger btn-small" type="button" data-delete-section="${section.id}">Delete</button></div>
-      <div class="section-facilitator-list"><strong>Assigned facilitators</strong>${assignedFacilitators.length ? `<ul class="facilitator-chips">${assignedFacilitators.map((facilitator) => `<li><span>${escapeHtml(facilitator.full_name)} · ${escapeHtml(facilitator.username)}</span><button class="link-button" type="button" data-unassign-facilitator="${facilitator.id}" data-name="${escapeHtml(facilitator.full_name)}" data-section-name="${escapeHtml(section.name)}">Unassign</button></li>`).join("")}</ul>` : "<span>No facilitator assigned</span>"}</div>
-      ${assignmentControl}
+      <div class="section-facilitator-list">
+        <strong>Primary facilitator</strong><span>${escapeHtml(primary?.full_name || "Unassigned")}</span>
+        <strong>Substitute teacher</strong><span>${escapeHtml(substitute?.full_name || "None")}</span>
+        ${extras.length ? `<span>Review existing access for ${extras.map((person) => escapeHtml(person.full_name)).join(", ")}.</span>` : ""}
+      </div>
+      ${facilitators.length ? `<button class="btn btn-secondary btn-small" type="button" data-section-facilitator="${section.id}">${primary ? "Edit" : "Assign"} facilitators</button>`
+        : `<span>Create a facilitator account in User Management first.</span>`}
     </article>`;
   }).join("")}</div>` : `<div class="empty">Create your first section to start enrolling students.</div>`}
     </section>`;
@@ -3644,22 +3720,9 @@ async function renderSections(main) {
       document.getElementById("section-error").textContent = errorText(error);
     }
   });
-  document.querySelectorAll("[data-section-facilitator]").forEach((form) => form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const button = form.querySelector('button[type="submit"]');
-    const error = form.querySelector(".form-error");
-    button.disabled = true;
-    error.textContent = "";
-    try {
-      await request(`/api/users/${encodeURIComponent(new FormData(form).get("facilitatorId"))}/section`, {
-        method: "PATCH",
-        body: { sectionId: form.dataset.sectionFacilitator }
-      });
-      await renderSections(main);
-    } catch (failure) {
-      error.textContent = errorText(failure);
-      button.disabled = false;
-    }
+  main.querySelectorAll("[data-section-facilitator]").forEach((button) => button.addEventListener("click", () => {
+    const section = sections.find((item) => item.id === Number(button.dataset.sectionFacilitator));
+    editSectionStaff(section, facilitators, () => renderSections(main));
   }));
   document.querySelectorAll("[data-rename-section]").forEach((button) => button.addEventListener("click", () => {
     const section = sections.find((item) => String(item.id) === button.dataset.renameSection);
@@ -3691,18 +3754,6 @@ async function renderSections(main) {
       }
     });
   }));
-  document.querySelectorAll("[data-unassign-facilitator]").forEach((button) => button.addEventListener("click", () => {
-    confirmAction({
-      title: "Unassign facilitator?",
-      message: `<strong>${escapeHtml(button.dataset.name)}</strong> will no longer manage ${escapeHtml(button.dataset.sectionName)}. Any scanner access they granted there is revoked.`,
-      confirmLabel: "Unassign",
-      async onConfirm() {
-        await request(`/api/users/${encodeURIComponent(button.dataset.unassignFacilitator)}/section`, { method: "PATCH", body: { sectionId: null } });
-        showToast(`Unassigned ${button.dataset.name}.`);
-        await renderSections(main);
-      }
-    });
-  }));
   document.querySelectorAll("[data-section-details]").forEach((button) => {
     const section = sections.find((item) => String(item.id) === button.dataset.sectionDetails);
     if (!section) return;
@@ -3714,7 +3765,7 @@ async function renderSections(main) {
 
 function showSectionDetails(section, facilitators, students, trigger) {
   const facilitatorList = facilitators.length
-    ? `<ul class="section-details-facilitators">${facilitators.map((facilitator) => `<li><strong>${escapeHtml(facilitator.full_name)}</strong><span>${escapeHtml(facilitator.username)}</span></li>`).join("")}</ul>`
+    ? `<ul class="section-details-facilitators">${facilitators.map((facilitator) => `<li><strong>${escapeHtml(facilitator.full_name)}</strong><span>${staffLabel(facilitator.facilitator_slot)} · ${escapeHtml(facilitator.username)}</span></li>`).join("")}</ul>`
     : `<p class="section-details-empty">No facilitator is assigned to this section.</p>`;
   const studentList = students.length
     ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Email / username</th><th>Program</th></tr></thead><tbody>${students.map((student) => `<tr><td class="person">${escapeHtml(student.full_name)}</td><td>${escapeHtml(student.username)}</td><td>${escapeHtml(programLabel(student))}</td></tr>`).join("")}</tbody></table></div>`
@@ -5185,6 +5236,14 @@ function bindUserManagement(main, users, sections, rerender) {
         const update = () => {
           form.querySelectorAll("[data-edit-student-only]").forEach((field) => field.classList.toggle("hidden", role.value !== "student"));
           form.querySelector("[data-edit-section]").classList.toggle("hidden", role.value === "admin");
+          const section = form.elements.sectionId;
+          for (const option of section.options) {
+            if (!option.value) continue;
+            const occupied = users.some((person) => person.role === "facilitator" && person.section_id === Number(option.value));
+            const own = user.role === "facilitator" && Number(option.value) === user.section_id;
+            option.disabled = role.value === "facilitator" && occupied && !own;
+          }
+          if (section.selectedOptions[0]?.disabled) section.value = "";
         };
         role.addEventListener("change", update);
         update();

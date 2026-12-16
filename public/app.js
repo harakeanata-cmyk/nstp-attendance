@@ -11,6 +11,8 @@ const state = {
   studentReportTrigger: null,
   scanner: null,
   scannerResize: null,
+  scannerCleanup: null,
+  reviewCounts: null,
   demoAccountsAvailable: {},
   storageWarning: "",
   demoSessionRole: ""
@@ -546,6 +548,7 @@ function renderLogin() {
   collapsedGroups.clear();
   compactSidebar = false;
   state.user = null;
+  state.reviewCounts = null;
   state.csrfToken = "";
   state.activeView = "overview";
   sessionStorage.removeItem("nstp-user-id");
@@ -587,9 +590,13 @@ function renderLogin() {
             <input id="login-username" name="username" autocomplete="username" placeholder="Enter your email or username" required>
           </div>
           <div class="field">
-            <label for="login-password">Password</label>
+            <div class="password-label"><label for="login-password">Password</label>
+              <button id="login-help" type="button" aria-expanded="false" aria-controls="reset-help">Forgot password?</button>
+            </div>
             <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+            <button id="password-toggle" type="button" aria-controls="login-password" aria-label="Show password">Show</button>
           </div>
+          <p id="reset-help" hidden>Ask the NSTP administrator to reset your password. Provide your registered email or username. Never share your password.</p>
           <div id="login-error" class="form-error" role="alert"></div>
           <button class="btn btn-primary btn-block" type="submit">Log In</button>
         </form>
@@ -608,6 +615,18 @@ function renderLogin() {
         <div class="auth-foot"><strong>Need an account?</strong> Contact your NSTP administrator.</div>
       </div>
     </section>`;
+  const password = document.getElementById("login-password");
+  document.getElementById("password-toggle").addEventListener("click", ({ currentTarget }) => {
+    const show = password.type === "password";
+    password.type = show ? "text" : "password";
+    currentTarget.textContent = show ? "Hide" : "Show";
+    currentTarget.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  });
+  document.getElementById("login-help").addEventListener("click", ({ currentTarget }) => {
+    const help = document.getElementById("reset-help");
+    help.hidden = !help.hidden;
+    currentTarget.setAttribute("aria-expanded", String(!help.hidden));
+  });
   document.getElementById("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.currentTarget));
@@ -712,6 +731,8 @@ async function refreshNavigationCounts() {
     counts = {};
   }
   if (run !== navigationCountRun || user !== state.user) return;
+  state.reviewCounts = { user, counts };
+  renderReviewLinks();
   document.querySelectorAll("[data-badge-for]").forEach((badge) => {
     const button = badge.closest("button");
     const total = badge.dataset.badgeFor.split(" ").reduce((sum, key) => sum + Number(counts[key] || 0), 0);
@@ -975,7 +996,7 @@ async function signOutRequest() {
 }
 
 let viewRenderCount = 0;
-const minimumViewLoadingMs = 280;
+const minimumViewLoadingMs = 100;
 
 // Shows a skeleton of the page and a progress bar while the page loads (at least briefly, so the change
 // is visible), then fades the page in.
@@ -1196,44 +1217,95 @@ function studentReportContent(report) {
     </div>`;
 }
 
+// The server owns marks and standing. Only translate the day and scan state for display.
+function attendanceLabel(student, day, clock, overview = false) {
+  if (student.dropped) return "Dropped";
+  if (student.attendance === "time out") return "Missing check-out";
+  if (student.attendanceMark) {
+    const step = student.check_out ? "Completed" : "Checked in";
+    return student.attendanceMark === "late" ? `${step} · late` : step;
+  }
+  if (student.attendance === "no session") return overview ? "No session today" : "No session";
+  if (student.attendance !== "not yet") return student.attendance[0].toUpperCase() + student.attendance.slice(1);
+  if (day.noSession || !day.saturday) return overview ? "No session today" : "No session";
+  const times = day.schedules?.[student.program] || day.schedule;
+  if (day.date > clock.date || clock.clock.slice(0, 5) < times.checkInStart) return "Upcoming";
+  if (clock.clock.slice(0, 5) > times.checkOutEnd) return "No check-in";
+  return "Awaiting check-in";
+}
+
+function renderReviewLinks() {
+  const target = document.querySelector("[data-review-links]");
+  if (!target || state.reviewCounts?.user !== state.user) return;
+  const counts = state.reviewCounts.counts;
+  const items = [
+    ["letters", counts.letters, "excuse letter"],
+    ["transfer", counts.transfer, "transfer request"],
+    ["attendance", Number(target.dataset.voids), "void request"],
+    ["submissions", counts.submissions, "assignment"]
+  ];
+  target.replaceChildren();
+  for (const [view, count, label] of items) {
+    if (!(count > 0)) continue;
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "btn btn-secondary btn-small";
+    const noun = label + (Number(count) === 1 ? "" : "s") + (view === "submissions" ? " to submit" : " to review");
+    link.textContent = `${count} ${noun} →`;
+    link.addEventListener("click", () => switchView(view === "submissions" ? "assignments" : view));
+    target.append(link);
+  }
+}
+
 async function renderOverview(main) {
-  const attendance = await request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`);
-  const assignments = await request("/api/assignments");
+  // A date previously picked in Attendance must never leak into today's overview.
+  const calendarRequest = request("/api/session-calendar").catch(() => null);
+  const [attendance, assignments, clock] = await Promise.all([
+    request("/api/attendance"), request("/api/assignments"), request("/api/today")
+  ]);
+  if (!main.isConnected) return;
+  state.today = clock.date;
+  const sessionNote = attendance.noSession?.reason || (!attendance.saturday ? "No regular session today" : "Saturday session");
   const students = attendance.students;
-  const student = students[0];
+  const student = state.user.role === "student" ? students[0] : null;
   const present = students.filter((student) => student.attendanceMark === "present").length;
   const late = students.filter((student) => student.attendanceMark === "late").length;
-  const absent = students.filter((student) => student.attendance === "absent").length;
   const submitted = assignments.filter((assignment) => assignment.submission).length;
   const role = state.user.role;
   const firstName = state.user.fullName.trim().split(/\s+/)[0] || state.user.fullName;
-  const dashboardCopy = role === "student" ? {
-    title: `Welcome back, ${firstName}`,
-    description: "Keep track of your attendance, semester standing, and reflections."
-  } : null;
-  const nav = portalNavigation();
-  const shortcuts = role === "student"
-    ? ["attendance", ...(state.user.canScan ? ["scanner"] : []), "submissions"]
-      .map((view) => nav.find(([key]) => key === view))
-      .filter(Boolean)
-    : [];
+  const own = role === "student";
+  const canScan = availablePortalViews().includes("scanner");
+  const summary = own ? [student?.program, state.user.sectionName].filter(Boolean).join(" · ")
+    : `${longDate(clock.date)} · ${sessionNote}`;
+  const dayLabel = student ? attendanceLabel(student, attendance, clock, true) : "—";
+  const times = attendance.schedules?.[student?.program] || attendance.schedule;
+  const dayNote = attendance.noSession?.reason || (!attendance.saturday && !student?.attendanceMark
+    ? "Regular sessions are on Saturdays" : dayLabel === "Upcoming"
+    ? `Check-in opens at ${displayTime(times.checkInStart)}` : displayDate(clock.date));
   const stats = role === "student" ? [
-    { label: "My attendance", value: student?.attendance || "—", note: displayDate(state.sessionDate), tone: "session", status: student ? attendanceBadgeClass(student) : "unknown" },
+    { label: "My attendance", value: dayLabel, note: dayNote, tone: "session", status: student ? attendanceBadgeClass(student) : "unknown" },
     { label: "Late marks", value: student?.lates || 0, note: "3 late marks count as 1 absence", tone: "warning" },
     { label: "Absences", value: student?.absences || 0, note: student?.dropped ? "Dropped status reached" : "3 absences result in dropped status", tone: "neutral" },
-    { label: "Reflections submitted", value: `${submitted}/${assignments.length}`, note: "Your assignment progress", tone: "neutral" }
+    { label: "Reflections submitted", value: assignments.length ? `${submitted}/${assignments.length}` : "—", note: assignments.length ? "Your assignment progress" : "No assignments yet", tone: "neutral" }
   ] : [
-    { label: "Present", value: present, note: displayDate(state.sessionDate), tone: "primary" },
-    { label: "Late check-ins", value: late, note: displayDate(state.sessionDate), tone: "warning" },
-    { label: "Absent", value: absent, note: students.some((item) => item.dropped) ? "Includes dropped students" : displayDate(state.sessionDate), tone: "neutral" },
+    { label: "Present", value: present, note: displayDate(clock.date), tone: "primary" },
+    { label: "Late check-ins", value: late, note: displayDate(clock.date), tone: "warning" },
+    { label: "Checked out", value: students.filter((item) => item.attendanceMark && item.check_out).length, note: displayDate(clock.date), tone: "checkout" },
     { label: role === "admin" ? "Assignments posted" : "Assignments", value: assignments.length, note: role === "admin" ? "Available to students" : "Open the module to review", tone: "neutral" }
   ];
-  const dashboardHero = dashboardCopy ? `<section class="dashboard-hero" aria-labelledby="dashboard-title">
-      <div class="dashboard-intro"><h1 id="dashboard-title">${escapeHtml(dashboardCopy.title)}</h1><p>${escapeHtml(dashboardCopy.description)}</p></div>
-      <nav class="dashboard-actions" aria-label="Dashboard shortcuts">${shortcuts.map(([view, label]) => `<button type="button" class="btn btn-secondary btn-small dashboard-action" data-dashboard-view="${view}"><span aria-hidden="true">${icons[view]}</span>${escapeHtml(label)}</button>`).join("")}</nav>
-    </section>` : heading("Overview", `Session summary for ${longDate(state.sessionDate)}`);
+  const dashboardHero = heading(own ? `Welcome back, ${firstName}` : "Overview", summary || longDate(clock.date));
   main.innerHTML = `${dashboardHero}
+    <section class="session-strip" aria-label="Session shortcuts">
+      <div class="session-info">${icons.schedule}<div><strong>${escapeHtml(own ? longDate(clock.date) : (role === "admin" ? "All sections" : state.user.sectionName || "No section assigned"))}</strong>
+        <span data-next-session>${escapeHtml(own ? sessionNote : "Attendance and session records")}</span></div></div>
+      <div class="session-actions">
+        <button type="button" class="btn btn-secondary" data-dashboard-view="attendance">${icons.attendance}${own ? "Show my codes" : "View roster"}</button>
+        ${canScan ? `<button type="button" class="btn btn-primary" data-dashboard-view="scanner">${icons.scanner}Open scanner</button>` : ""}
+        ${own ? `<button type="button" class="btn btn-secondary" data-dashboard-view="assignments">${icons.submissions}Assignments</button>` : ""}
+      </div>
+    </section>
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"${stat.status ? ` data-status="${escapeHtml(stat.status)}"` : ""}><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
+    <nav class="review-links" data-review-links data-voids="${attendance.voidRequests?.length || 0}" aria-label="Pending work"></nav>
     ${role === "student" ? "" : `<section class="panel analytics-panel" id="analytics-panel">
       <div class="panel-head analytics-head"><div><h2>Analytics</h2><p data-analytics-caption>Loading…</p></div>
         <div class="analytics-actions"><select class="pill-select" id="analytics-semester" data-analytics-semester aria-label="Semester"><option value="1">1st semester</option><option value="2">2nd semester</option></select>
@@ -1241,16 +1313,24 @@ async function renderOverview(main) {
         <button class="btn btn-primary btn-small" type="button" data-export-report>${icons.download}<span>Export overall report</span></button></div></div>
       <div data-analytics-body></div>
     </section>`}
-    <section class="panel">
-      <div class="panel-head"><div><h2>${state.user.role === "student" ? "My attendance" : "Attendance snapshot"}</h2><p>${state.user.role === "student" ? "Your check-in and progress." : `Attendance for ${escapeHtml(displayDate(state.sessionDate))}`}</p></div></div>
-      ${attendanceTable(students, state.user.role === "student")}
-    </section>
-    <section class="panel"><div class="panel-head"><div><h2>Assignments</h2><p>${assignments.length ? "Review the latest assignment or continue your response." : "Assignments and excuse letters are available in this module."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open assignments</button></div>
+    ${own ? `<section class="panel day-record"><h2>Today’s attendance</h2>
+      <div>${icons.attendance}<span>Check-in <strong>${escapeHtml(displayTime(student?.check_in))}</strong></span>
+      <span>Check-out <strong>${escapeHtml(displayTime(student?.check_out))}</strong></span></div>
+      <button class="btn btn-secondary btn-small" data-dashboard-view="attendance">View history</button></section>` :
+      `<details class="panel day-details"><summary>Attendance snapshot · ${escapeHtml(displayDate(clock.date))}</summary>
+      ${attendanceTable(students, false, false, false, attendance, clock)}</details>`}
+    <section class="panel"><div class="panel-head"><div><h2>Assignments</h2><p>${own ? "Review your work and upcoming deadlines." : "View recent assignments and check submissions."}</p></div><button class="btn btn-secondary btn-small" id="open-submissions">Open assignments</button></div>
       ${assignments.length ? `<div class="assignment-list">${assignments.slice(0, 2).map((item) => `<article class="assignment-card"><div class="assignment-top"><div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.instructions)}</p></div><span class="badge ${item.submission ? "submitted" : "not-yet"}">${item.submission ? "Submitted" : "Open"}</span></div><div class="assignment-meta">${item.due_date ? `Due ${escapeHtml(displayDate(item.due_date))}` : "No due date"}</div></article>`).join("")}</div>` : `<div class="empty">Assignments and activities posted for your section will appear here.</div>`}
     </section>`;
-  document.getElementById("open-submissions").addEventListener("click", () => switchView("submissions"));
-  // Facilitator profiles: students see who facilitates their section; facilitators keep their own profile up to date.
-  main.querySelector(".stats")?.insertAdjacentHTML("afterend", `<section class="panel facilitator-panel" id="facilitator-panel" aria-busy="true"><div class="loading"></div></section>`);
+  document.getElementById("open-submissions").addEventListener("click", () => switchView("assignments"));
+  const nextSession = main.querySelector("[data-next-session]");
+  calendarRequest.then((calendar) => {
+    if (!nextSession.isConnected) return;
+    const next = calendar?.saturdays?.find((day) => day.session && day.date > clock.date);
+    if (next) nextSession.textContent = `Next session · ${longDate(next.date)}`;
+  });
+  renderReviewLinks();
+  main.insertAdjacentHTML("beforeend", `<section class="panel facilitator-panel" id="facilitator-panel" aria-busy="true"><div class="loading"></div></section>`);
   loadFacilitatorPanel(main.querySelector("#facilitator-panel"));
   const analyticsPanel = main.querySelector("#analytics-panel");
   if (analyticsPanel) {
@@ -1276,8 +1356,11 @@ async function renderOverview(main) {
     });
     loadAnalytics(main, "", viewedSchoolYear());
   }
-  document.querySelectorAll("[data-dashboard-view]").forEach((button) => {
-    button.addEventListener("click", () => switchView(button.dataset.dashboardView));
+  main.querySelectorAll("[data-dashboard-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (button.dataset.dashboardView === "attendance") state.sessionDate = saturdayOnOrBefore(clock.date);
+      switchView(button.dataset.dashboardView);
+    });
   });
   bindStudentReportLinks(main);
 }
@@ -1760,7 +1843,7 @@ function analyticsTiles(data) {
     { label: "Submission rate", value: percentText(totals.submissionRate), icon: "file", tone: "plum", foot: `${plural(totals.assignments, "assignment")} posted` }
   ];
   return `<div class="kpi-strip">${tiles.map((tile) => `<div class="kpi kpi-${tile.tone}">
-      <div class="kpi-value">${escapeHtml(tile.value)}</div><div class="kpi-label">${escapeHtml(tile.label)}</div>
+      <div class="kpi-value">${escapeHtml(tile.value)}</div><div class="kpi-label">${tile.tone === "amber" ? `<button type="button" data-follow-up>Need follow-up →</button>` : escapeHtml(tile.label)}</div>
       <span class="kpi-icon">${analyticsIcon(tile.icon)}</span><div class="kpi-foot">${tile.foot}</div></div>`).join("")}</div>`;
 }
 
@@ -1859,6 +1942,12 @@ async function loadAnalytics(main, semester = "", schoolYear = "") {
   body.querySelectorAll("details.chart-table").forEach((details, index) => { details.open = Boolean(openTables[index]); });
   const list = body.querySelector("[data-student-list]");
   const filterSelect = body.querySelector("[data-student-filter]");
+  body.querySelector("[data-follow-up]").addEventListener("click", () => {
+    filterSelect.value = "follow-up";
+    filterSelect.dispatchEvent(new Event("change"));
+    filterSelect.focus({ preventScroll: true });
+    filterSelect.closest(".chart-card").scrollIntoView({ block: "start", behavior: reduceMotion() ? "instant" : "smooth" });
+  });
   let filter = panel.studentFilter;
   let showAll = false;
   filterSelect.value = filter;
@@ -2071,10 +2160,10 @@ async function exportOverallReport(semester, schoolYear) {
   return { students: totals.students, records: (data.records || []).length };
 }
 
-function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false) {
+function attendanceTable(students, own = false, allowVoid = false, allowVoidRequest = false, day, clock) {
   if (!students.length) return `<div class="empty">No student records are available yet. An administrator can create sections and add students.</div>`;
   const canOpenStudentReport = !own && ["admin", "facilitator"].includes(state.user.role);
-  return `<div class="table-wrap"><table><thead><tr>${own ? "<th>Date status</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Program</th><th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
+  return `<div class="table-wrap day-table"><table><thead><tr>${own ? "<th>Date</th>" : "<th>Student</th>"}<th>Email / username</th>${own ? "" : "<th>Program</th><th>Section</th>"}<th>Semester</th><th>Attendance</th><th>IN</th><th>OUT</th><th>Late marks</th><th>Absences</th>${allowVoid || allowVoidRequest ? "<th>Action</th>" : ""}</tr></thead><tbody>${students.map((student) => `
     <tr>${own
       ? `<td><span class="person">${escapeHtml(displayDate(state.sessionDate))}</span></td>`
       : `<td>${canOpenStudentReport
@@ -2082,7 +2171,7 @@ function attendanceTable(students, own = false, allowVoid = false, allowVoidRequ
         : `<span class="person">${escapeHtml(student.full_name)}</span>`}</td>`}
       <td>${escapeHtml(student.username)}</td>${own ? "" : `<td>${escapeHtml(student.program || "—")}</td><td>${escapeHtml(student.section_name || "—")}</td>`}
       <td>${semesterLabel(student.semester)}</td>
-      <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(student.dropped ? "Dropped" : student.attendance)}</span></td>
+      <td><span class="badge ${escapeHtml(attendanceBadgeClass(student))}">${escapeHtml(day ? attendanceLabel(student, day, clock) : student.attendance)}</span></td>
       <td>${escapeHtml(displayTime(student.check_in))}</td><td>${escapeHtml(displayTime(student.check_out))}</td>
       <td>${Number(student.lates || 0)}</td><td>${Number(student.absences || 0)}</td>
       ${allowVoid
@@ -2224,12 +2313,50 @@ function semesterReportDetails(semester) {
   return `${semester.schoolYear ? `${schoolYearText(semester.schoolYear)} · ` : ""}${displayDate(semester.startDate)}–${displayDate(semester.endDate)} · ${Number(semester.scheduledSaturdays)} session Saturdays in term${sessionNote} · ${progress}${assignmentNote}`;
 }
 
+function bindRosterFilters(panel, students) {
+  const table = panel.querySelector(".day-table");
+  const rows = [...table.querySelectorAll("tbody tr")];
+  const options = [...new Set(students.map((student) => student.dropped ? "dropped" : student.attendance))];
+  table.insertAdjacentHTML("beforebegin", `<div class="roster-filters">
+    <input type="search" aria-label="Search session roster" placeholder="Name, email, program or section">
+    <select aria-label="Filter attendance"><option value="">All statuses</option>${options.map((mark) =>
+      `<option value="${escapeHtml(mark)}">${escapeHtml(mark === "not yet" ? "Not checked in" : mark === "time out" ? "Missing check-out" : mark[0].toUpperCase() + mark.slice(1))}</option>`).join("")}</select>
+    <button type="button" class="btn btn-secondary btn-small" aria-pressed="false">More columns</button>
+    <span role="status"></span></div>`);
+  const tools = table.previousElementSibling;
+  const search = tools.querySelector("input");
+  const status = tools.querySelector("select");
+  const more = tools.querySelector("button");
+  const keys = students.map((item) => [item.full_name, item.username, item.program, item.section_name].join(" ").toLowerCase());
+  const filter = () => {
+    const query = search.value.trim().toLowerCase();
+    let count = 0;
+    rows.forEach((row, i) => {
+      const mark = students[i].dropped ? "dropped" : students[i].attendance;
+      const match = keys[i].includes(query) && (!status.value || status.value === mark);
+      row.classList.toggle("hidden", !match);
+      if (match) count++;
+    });
+    tools.querySelector("[role=status]").textContent = count ? `${count} of ${rows.length} ${rows.length === 1 ? "student" : "students"}` : "No matching students";
+  };
+  search.addEventListener("input", filter);
+  status.addEventListener("change", filter);
+  table.classList.add("compact-day");
+  more.addEventListener("click", () => {
+    const compact = table.classList.toggle("compact-day");
+    more.setAttribute("aria-pressed", String(!compact));
+    more.textContent = compact ? "More columns" : "Fewer columns";
+  });
+  filter();
+}
+
 async function renderAttendance(main) {
   // Every role picks Saturday session dates, the same way admins do.
   if (!isSaturday(state.sessionDate)) state.sessionDate = saturdayOnOrBefore(state.sessionDate);
-  const [students, semester] = await Promise.all([
+  const [students, semester, clock] = await Promise.all([
     request(`/api/attendance?date=${encodeURIComponent(state.sessionDate)}`),
-    request(`/api/attendance/semester?${termQuery("", viewedSchoolYear())}`)
+    request(`/api/attendance/semester?${termQuery("", viewedSchoolYear())}`),
+    request("/api/today")
   ]);
   const own = state.user.role === "student";
   const canRequestVoid = own && students.canRequestVoid === true;
@@ -2253,7 +2380,7 @@ async function renderAttendance(main) {
     ${voidRequestPanel}
     <section class="panel attendance-roster"><div class="panel-head"><div><h2>${own ? "My record" : "Session roster"}</h2><p>One check-in and one check-out per student each day.</p></div><div class="toolbar"><label class="attendance-date-filter-control" for="session-date"><span>Session date</span><input class="date-input attendance-date-filter" id="session-date" type="date" value="${escapeHtml(state.sessionDate)}"></label>${own ? "" : `<button type="button" class="btn btn-secondary btn-small" data-export-dates>${icons.download}<span>Export by date</span></button>`}${state.user.role === "admin" ? `<button class="btn btn-primary btn-small" id="scan-shortcut">${icons.scanner}<span>Scan QR</span></button>` : ""}</div></div>
     ${students.noSession ? `<div class="no-session-note" role="status"><span class="no-session-icon" aria-hidden="true">${icons.schedule}</span><div><strong>No session on ${escapeHtml(longDate(students.date))}</strong><span>${escapeHtml(students.noSession.reason)}${students.noSession.source === "holiday" ? " (holiday)" : ""}. Nobody is marked absent for this date${state.user.role === "admin" ? "; to hold a session anyway, open Session times." : "."}</span></div></div>` : ""}
-    <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid)}</section>
+    <div id="attendance-message" class="form-success"></div><div id="attendance-error" class="form-error"></div>${attendanceTable(students.students, own, !own && students.canVoidSection, canRequestVoid, students, clock)}</section>
     ${own && state.user.canScan ? `<section class="panel"><div class="panel-head"><div><h2>Section attendance</h2><p>View active check-ins in your section. Only facilitators and admins can void records.</p></div></div>
       ${sectionAttendance.length
         ? attendanceTable(sectionAttendance, false, false)
@@ -2266,6 +2393,7 @@ async function renderAttendance(main) {
     </section>`;
   bindStudentReportLinks(main);
   main.querySelector("[data-export-dates]")?.addEventListener("click", openAttendanceExport);
+  if (!own && students.students.length) bindRosterFilters(main.querySelector(".attendance-roster"), students.students);
   let selectedSemester = semester.semester;
   const semesterSelect = document.getElementById("semester-select");
   const loadSemesterReport = async () => {
@@ -2350,6 +2478,8 @@ async function renderAttendance(main) {
 }
 
 async function releaseCameraScanner() {
+  state.scannerCleanup?.();
+  state.scannerCleanup = null;
   state.scannerResize?.disconnect();
   state.scannerResize = null;
   if (!state.scanner) return;
@@ -2642,8 +2772,13 @@ async function renderScanner(main) {
     isStudentScanner ? "Facilitator-authorized scanner" : isFacilitatorScanner ? "Facilitator scanner" : "Admin scanner"
   )}
     <div class="scanner-grid">
-      <section class="panel camera-panel" id="camera-panel"><div class="panel-head"><div><h2>Camera scanner</h2><p>Allow camera access when your browser asks.</p></div>
-          <span class="scan-mode" aria-hidden="true"><span class="mode-in">Attendance IN</span><span class="mode-out">Attendance OUT</span></span>
+      <dialog open class="panel camera-panel" id="camera-panel" aria-labelledby="camera-title">
+        <div class="panel-head"><div><h2 id="camera-title">Camera scanner</h2><p class="scan-meta"><span id="scan-connection" role="status"></span><span id="scan-total">${attendees.length} attended</span></p></div>
+          <button type="button" class="btn btn-secondary btn-small" id="expand-scanner" aria-pressed="false">Full screen</button>
+        </div>
+        <div class="scan-options">
+          <select aria-label="Scan action" id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select>
+          <select aria-label="Semester for this attendance" id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select>
         </div>
         <time class="scanner-clock" title="${escapeHtml(state.timeZone)}"><span></span><strong></strong></time>
         <div class="scanner-box">
@@ -2653,13 +2788,11 @@ async function renderScanner(main) {
           </div>
         </div>
         <div class="toolbar" style="margin-top:12px"><button class="btn btn-primary" id="start-camera">Start camera</button><button class="btn btn-secondary" id="stop-camera" disabled>Stop camera</button><button class="btn btn-secondary" id="flip-camera" type="button" disabled title="Mirror the camera picture if it looks reversed">Flip view</button><button class="btn btn-secondary hidden" id="switch-camera" type="button" disabled title="Use another camera, for example the back camera">Switch camera</button></div>
-        <div id="scan-result" class="scan-result" role="status" aria-atomic="true">Scans can record attendance every day. An OUT without a same-day IN is accepted as late during the configured check-out time.</div>
-      </section>
+        <div id="scan-result" class="scan-result" role="status" aria-atomic="true">${attendance.noSession ? `No session today · ${escapeHtml(attendance.noSession.reason)}` : "Start the camera and allow access, or enter a student ID manually."}</div>
+      </dialog>
       <section class="panel"><h2>${isStudentScanner ? "Scan classmates" : "Record attendance"}</h2>
         ${scheduledPrograms.map((program) => `<p class="subtle"><strong>${program}</strong>: check-in ${escapeHtml(displayTime(schedules[program].checkInStart))}–${escapeHtml(displayTime(schedules[program].onTimeUntil))}; check-out ${escapeHtml(displayTime(schedules[program].checkOutStart))}–${escapeHtml(displayTime(schedules[program].checkOutEnd))}.</p>`).join("")}
-        <div class="field"><label for="scan-semester">Semester for this attendance</label><select id="scan-semester"><option value="1" ${today.semester === 1 ? "selected" : ""}>1st Semester</option><option value="2" ${today.semester === 2 ? "selected" : ""}>2nd Semester</option></select><p class="subtle">New attendance records will be assigned to the selected semester of ${escapeHtml(schoolYearText(today.schoolYear ?? state.schoolYear))}.</p></div>
-        <div class="field"><label for="scan-action">Scan action</label><select id="scan-action"><option value="in">Attendance IN</option><option value="out">Attendance OUT</option></select></div>
-        <p class="subtle">An OUT scan without a same-day IN is accepted as late.</p>
+        <p class="subtle">${escapeHtml(schoolYearText(today.schoolYear ?? state.schoolYear))} · An OUT scan without a same-day IN counts as late during check-out.</p>
         <div class="field"><label for="manual-student-id">Student email, username, or school ID number</label><input id="manual-student-id" autocomplete="off" inputmode="text" placeholder="For example, student@school.edu or 2023660"></div>
         <button class="btn btn-secondary btn-block" id="manual-scan">Record attendance</button>
         <p class="auth-foot">${isStudentScanner ? "Your facilitator granted scanner access for this section. Your permission can be revoked at any time." : isFacilitatorScanner ? "You can record attendance only for students in your assigned section. Use Scanner access to authorize one student helper." : "Supported camera codes: app QR codes and barcodes, and school ID card barcodes (Code 128, Code 39, EAN, UPC, ITF). Hold ID cards flat so the whole barcode fits inside the frame."}</p>
@@ -2672,45 +2805,97 @@ async function renderScanner(main) {
   const start = document.getElementById("start-camera");
   const stop = document.getElementById("stop-camera");
   const cameraPanel = document.getElementById("camera-panel");
+  const expand = cameraPanel.querySelector("#expand-scanner");
+  const connection = cameraPanel.querySelector("#scan-connection");
+  const actionSelect = cameraPanel.querySelector("#scan-action");
+  const semesterSelect = cameraPanel.querySelector("#scan-semester");
+  const manual = main.querySelector("#manual-scan");
+  const manualId = main.querySelector("#manual-student-id");
+  const listeners = new AbortController();
+  const listen = (node, event, handle) => node.addEventListener(event, handle, { signal: listeners.signal });
+  function showConnection() {
+    connection.textContent = navigator.onLine ? "Online" : "Offline · scans paused";
+    connection.classList.toggle("offline", !navigator.onLine);
+    manual.disabled = !navigator.onLine || busy;
+  }
+  let busy = false;
+  showConnection();
+  listen(window, "offline", showConnection);
+  listen(window, "online", showConnection);
+  // Fill the viewport without remounting the video or requiring native fullscreen support.
+  function toggleFocus(active) {
+    if (active === cameraPanel.classList.contains("scan-focus")) return;
+    cameraPanel.close();
+    cameraPanel.classList.toggle("scan-focus", active);
+    if (active) cameraPanel.showModal();
+    else cameraPanel.show();
+    expand.textContent = active ? "Exit full screen" : "Full screen";
+    expand.setAttribute("aria-pressed", String(active));
+    expand.focus({ preventScroll: true });
+  }
+  listen(expand, "click", () => {
+    toggleFocus(!cameraPanel.classList.contains("scan-focus"));
+  });
+  listen(cameraPanel, "cancel", (event) => {
+    event.preventDefault();
+    toggleFocus(false);
+  });
+  state.scannerCleanup = () => {
+    listeners.abort();
+    clearTimeout(targetResetTimer);
+    toggleFocus(false);
+  };
+  manualId.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") manual.click();
+  });
   startScannerClock(cameraPanel.querySelector(".scanner-clock"), serverOffset || 0);
   // Bring the camera, its buttons, and the scan result into the middle of the screen (no scrolling needed on phones).
   requestAnimationFrame(() => centerInViewport(cameraPanel));
-  let busy = false;
   let lastScannedStudentId = null;
   let lastScannedToken = "";
   let lastScannedAt = 0;
   let targetResetTimer;
+  actionSelect.addEventListener("change", () => { lastScannedToken = ""; });
   async function refreshAttendees() {
     const updatedAttendance = await request(`/api/attendance?date=${encodeURIComponent(scanDate)}`);
     const updatedAttendees = scannerAttendees(updatedAttendance, isStudentScanner);
+    if (!cameraPanel.isConnected) return;
+    main.querySelector("#scan-total").textContent = `${updatedAttendees.length} attended`;
     document.getElementById("scanner-attendee-count").textContent = `${updatedAttendees.length} attended`;
     document.getElementById("scanner-attendee-list").innerHTML =
       scannerAttendeeTable(updatedAttendees, isStudentScanner, scanDate, lastScannedStudentId);
   }
   function handleDecodedCode(token) {
-    const target = document.getElementById("scan-target");
+    if (!navigator.onLine || busy || !cameraPanel.isConnected) return;
+    const now = Date.now();
+    const repeated = token === lastScannedToken && now - lastScannedAt < 3000;
+    lastScannedToken = token;
+    lastScannedAt = now;
+    if (repeated) return;
+    const target = cameraPanel.querySelector("#scan-target");
     target.classList.add("scan-target-read");
     clearTimeout(targetResetTimer);
     targetResetTimer = setTimeout(() => target.classList.remove("scan-target-read"), 1200);
-    const now = Date.now();
-    if (busy || (token === lastScannedToken && now - lastScannedAt < 3000)) return;
-    lastScannedToken = token;
-    lastScannedAt = now;
     submitScan(token);
   }
   async function submitScan(code, byStudentIdNumber = false) {
-    if (busy) return;
+    if (busy || !navigator.onLine) return;
     busy = true;
+    actionSelect.disabled = semesterSelect.disabled = true;
+    showConnection();
+    result.className = "scan-result";
+    result.textContent = "Saving attendance…";
     try {
-      const action = document.getElementById("scan-action").value;
+      const action = actionSelect.value;
       const data = await request("/api/attendance/scan", {
         method: "POST",
         body: {
           ...(byStudentIdNumber ? { studentIdNumber: code } : { qrToken: code }),
           action,
-          semester: Number(document.getElementById("scan-semester").value)
+          semester: Number(semesterSelect.value)
         }
       });
+      if (!cameraPanel.isConnected) return;
       if (data.date !== scanDate) {
         scanDate = data.date;
         state.today = data.date;
@@ -2719,23 +2904,30 @@ async function renderScanner(main) {
       }
       if (isStudentScanner) lastScannedStudentId = Number(data.studentId);
       result.className = "scan-result good";
-      result.textContent = `${data.student} (${data.studentNumber}) · ${data.program} · ${semesterLabel(data.semester)} · ${data.action} at ${displayTime(data.time)} · ${data.status}`;
-      document.getElementById("manual-student-id").value = "";
+      const studentName = document.createElement("strong");
+      studentName.textContent = `${data.student} · ${data.action} at ${displayTime(data.time)}`;
+      result.replaceChildren(studentName, `${data.studentNumber} · ${data.program} · ${semesterLabel(data.semester)} · ${data.status}`);
+      manualId.value = "";
       try {
         await refreshAttendees();
-        document.getElementById("scanner-attendee-error").textContent = "";
+        if (cameraPanel.isConnected) main.querySelector("#scanner-attendee-error").textContent = "";
       } catch (error) {
-        document.getElementById("scanner-attendee-error").textContent = `Attendance was recorded, but the list could not be refreshed: ${errorText(error)}`;
+        if (!cameraPanel.isConnected) return;
+        main.querySelector("#scan-total").textContent = "Count unavailable";
+        main.querySelector("#scanner-attendee-count").textContent = "Count unavailable";
+        main.querySelector("#scanner-attendee-error").textContent = `Attendance was recorded, but the list could not be refreshed: ${errorText(error)}`;
       }
     } catch (error) {
       result.className = "scan-result bad";
-      result.textContent = errorText(error);
+      result.textContent = error.status ? errorText(error) : "Save unconfirmed. Check the roster before scanning again.";
     } finally {
       busy = false;
+      actionSelect.disabled = semesterSelect.disabled = false;
+      showConnection();
     }
   }
-  document.getElementById("manual-scan").addEventListener("click", () => {
-    const studentIdNumber = document.getElementById("manual-student-id").value.trim();
+  manual.addEventListener("click", () => {
+    const studentIdNumber = manualId.value.trim();
     if (studentIdNumber) submitScan(studentIdNumber, true);
     else {
       result.className = "scan-result bad";
@@ -3047,7 +3239,7 @@ async function renderRoster(main) {
   const canViewCodes = admin || state.user.role === "facilitator";
   const headingText = admin ? "User management" : "My section";
   const description = admin
-    ? "Create, edit, and delete accounts, reset passwords, and assign facilitators to sections. Students receive a personal QR code and barcode."
+    ? "Manage accounts, passwords and student attendance codes."
     : `View your assigned section, ${state.user.sectionName || "—"}, add students, and access their attendance codes.`;
   const accountForm = !admin && !sectionAssigned
     ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign one before adding students.</div>`
@@ -3062,7 +3254,7 @@ async function renderRoster(main) {
           <label class="field">Suffix (optional)<input name="suffix" maxlength="20" autocomplete="honorific-suffix"></label>
         </div>
         <div class="field-row">
-          <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
+          <label class="field">Password<input name="password" type="password" required minlength="10" maxlength="200" placeholder="At least 10 characters" autocomplete="new-password"></label>
           <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
         </div>
         <div class="field-row">
@@ -3112,15 +3304,16 @@ async function renderRoster(main) {
         <div id="user-error" class="form-error"></div><button class="btn btn-primary" id="create-user-button" type="submit">Create student</button>
       </form>`;
   const accountRows = users.map((user) => `<tr data-user-id="${escapeHtml(user.id)}" data-account-role="${escapeHtml(user.role)}" data-search="${escapeHtml(`${user.full_name} ${user.username} ${user.student_number || ""} ${user.section_name || ""} ${user.program || ""} ${user.category || ""}`.toLowerCase())}">
-    <td class="person">${escapeHtml(user.full_name)}</td><td>${escapeHtml(user.username)}</td>
-    ${admin ? `<td><div class="row-actions"><button class="btn btn-secondary btn-small" type="button" data-edit-user="${user.id}">Edit</button><button class="btn btn-secondary btn-small" type="button" data-reset-password="${user.id}">Password</button>${user.id === state.user.id ? "" : `<button class="btn btn-danger btn-small" type="button" data-delete-user="${user.id}">Delete</button>`}</div></td>` : ""}
-    ${admin ? `<td><span class="badge">${escapeHtml(user.role)}</span></td>` : ""}
+    <td><div class="directory-person"><strong>${escapeHtml(user.full_name)}</strong><span>${escapeHtml(user.username)}</span></div></td>
+    <td>${admin ? `<span class="badge">${escapeHtml(user.role)}</span>` : ""}${user.role === "student" ? `<span class="directory-sub">${escapeHtml(user.program || "CWTS")}${user.category ? ` · ${escapeHtml(user.category)}` : ""}</span>` : ""}</td>
     <td>${escapeHtml(user.section_name || "—")}</td>
-    <td>${user.role === "student" ? `<span class="badge">${escapeHtml(user.program || "CWTS")}</span>${user.category ? ` <span class="category-tag">${escapeHtml(user.category)}</span>` : ""}` : "—"}</td>
     ${canViewCodes ? `<td>${user.role === "student" ? `${user.student_number ? `<span class="school-id is-locked" title="Saved school ID numbers cannot be edited or removed">${icons.lock}${escapeHtml(user.student_number)}</span>` : `<span class="school-id">Not set</span> <button class="btn btn-secondary btn-small" data-student-number="${user.id}" data-student-name="${escapeHtml(user.full_name)}">Add</button>`}` : "—"}</td>` : ""}
     <td>${user.role === "student" ? `<span class="badge ${user.canScan ? "submitted" : ""}">${user.canScan ? "Authorized" : "Viewer"}</span>` : "—"}</td>
-    ${canViewCodes ? `<td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : "—"}</td>` : ""}
-    <td>${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-student-report="${user.id}">View report</button>` : "—"}</td>
+    <td><details class="directory-actions"><summary aria-label="Actions for ${escapeHtml(user.full_name)}">Actions</summary><div class="directory-buttons">
+    ${admin ? `<div class="row-actions"><button class="btn btn-secondary btn-small" type="button" data-edit-user="${user.id}">Edit</button><button class="btn btn-secondary btn-small" type="button" data-reset-password="${user.id}">Password</button>${user.id === state.user.id ? "" : `<button class="btn btn-danger btn-small" type="button" data-delete-user="${user.id}">Delete</button>`}</div>` : ""}
+    ${canViewCodes && user.role === "student" ? `<button class="btn btn-secondary btn-small" data-code-user="${user.id}" data-code-name="${escapeHtml(user.full_name)}" data-code-username="${escapeHtml(user.username)}">View codes</button>` : ""}
+    ${user.role === "student" ? `<button class="btn btn-secondary btn-small" data-student-report="${user.id}">View report</button>` : ""}
+    </div></details></td>
   </tr>`).join("");
   const unassignedRows = unassignedStudents.map((student) => `<tr>
     <td class="person">${escapeHtml(student.full_name)}</td>
@@ -3144,13 +3337,16 @@ async function renderRoster(main) {
           : `<div class="empty">No unassigned student accounts are waiting for section assignment.</div>`}
       <div id="unassigned-students-error" class="form-error" role="alert"></div>
     </section>` : "";
-  const headers = `<th>Name</th><th>Email / username</th>${admin ? "<th>Manage</th><th>Role</th>" : ""}<th>Section</th><th>Program</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner access</th>${canViewCodes ? "<th>Attendance codes</th>" : ""}<th>Student report</th>`;
+  const headers = `<th>Name &amp; email</th><th>${admin ? "Role / program" : "Program"}</th><th>Section</th>${canViewCodes ? "<th>School ID</th>" : ""}<th>Scanner</th><th>Manage</th>`;
   main.innerHTML = `${heading(headingText, description)}
-    <section class="panel">    <div class="panel-head"><div><h2>${admin ? "Add an account" : "Add a student"}</h2><p>${admin ? "Use email addresses; passwords are managed by this app." : "Use the student's email and create their app password."}</p></div><div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-secondary btn-small" type="button" id="download-import-template" title="Excel file to fill in with students, then bring back with Import students">${icons.download}<span>Download template</span></button>` : ""}${admin ? `<button class="btn btn-primary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}</div></div>
+    <div class="panel-actions account-file-actions">${users.length ? `<button class="btn btn-secondary btn-small accounts-export" type="button" id="accounts-export" title="Download the accounts shown in the list below as an Excel file">${icons.download}<span>Export ${admin ? "accounts" : "students"}</span></button>` : ""}${admin ? `<button class="btn btn-secondary btn-small" type="button" id="download-import-template" title="Excel file to fill in with students, then bring back with Import students">${icons.download}<span>Download template</span></button>` : ""}${admin ? `<button class="btn btn-secondary btn-small" type="button" id="import-students">${icons.upload}<span>Import students</span></button>` : ""}
+      ${admin || sectionAssigned ? `<button type="button" class="btn btn-primary" id="add-account">+ Add ${admin ? "account" : "student"}</button>` : ""}
+    </div>
+    <dialog class="account-dialog" aria-labelledby="account-title">
+      <div class="panel-head"><h2 id="account-title">${admin ? "Add an account" : "Add a student"}</h2>
+        <button type="button" aria-label="Close account form" class="btn btn-secondary" data-close-account>${icons.close}</button></div>
       ${accountForm}
-    </section>
-    ${facilitatorPanel}
-    ${unassignedPanel}
+    </dialog>
     <section class="panel"><div class="panel-head accounts-panel-head"><div><h2>${admin ? "Accounts" : `Students in ${state.user.sectionName || "your section"}`}</h2><p id="accounts-count">${users.length} ${admin ? "total account" : "student account"}${users.length === 1 ? "" : "s"}</p></div>
       <div class="accounts-tools"><label class="accounts-role-filter" for="accounts-search">Search<input id="accounts-search" type="search" placeholder="Name, email, or school ID" autocomplete="off"></label>${admin ? `<label class="accounts-role-filter" for="accounts-role-filter">Filter by role<select id="accounts-role-filter"><option value="all">All accounts</option><option value="student">Students</option><option value="admin">Admins</option><option value="facilitator">Facilitators</option></select></label>` : ""}</div>
     </div>
@@ -3161,7 +3357,24 @@ async function renderRoster(main) {
         <div><button type="button" class="btn btn-secondary btn-small" id="prev-page">Previous</button>
         <button type="button" class="btn btn-secondary btn-small" id="next-page">Next</button></div>
       </nav>` : `<div class="empty">${admin ? "No accounts have been created." : "No students have been added to your section yet."}</div>`}
-    </section>`;
+    </section>
+    ${facilitatorPanel}
+    ${unassignedPanel}`;
+  const dialog = main.querySelector(".account-dialog");
+  const addAccount = main.querySelector("#add-account");
+  addAccount?.addEventListener("click", () => dialog.showModal());
+  dialog.querySelector("[data-close-account]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("input")?.setAttribute("autofocus", "");
+  dialog.addEventListener("close", () => {
+    const form = dialog.querySelector("form");
+    if (!form) return;
+    form.reset();
+    form.elements.role?.dispatchEvent(new Event("change"));
+    form.elements.program?.dispatchEvent(new Event("change"));
+    form.querySelector("#user-error").textContent = "";
+    dialog.querySelector("[data-close-account]").disabled = false;
+    form.querySelector('[type="submit"]').disabled = false;
+  });
   const role = document.getElementById("account-role");
   if (role) {
     const sectionField = document.getElementById("account-section-field");
@@ -3182,6 +3395,9 @@ async function renderRoster(main) {
     });
     updateAccountFields();
   }
+  dialog.addEventListener("cancel", (event) => {
+    if (dialog.querySelector('[type="submit"]:disabled')) event.preventDefault();
+  });
   const accountBody = main.querySelector("#accounts-table-body");
   const rows = [...(accountBody?.rows || [])];
   const pageSize = main.querySelector("#page-size");
@@ -3265,10 +3481,25 @@ async function renderRoster(main) {
     const values = Object.fromEntries(new FormData(event.currentTarget));
     const error = document.getElementById("user-error");
     error.textContent = "";
+    dialog.querySelector("[data-close-account]").disabled = true;
     try {
+      const submit = userForm.querySelector('[type="submit"]');
+      submit.disabled = true;
       await request("/api/users", { method: "POST", body: values });
-      await renderRoster(main);
-    } catch (failure) { error.textContent = errorText(failure); }
+      dialog.close();
+      showToast("Account created.");
+    } catch (failure) {
+      error.textContent = errorText(failure);
+      dialog.querySelector("[data-close-account]").disabled = false;
+      userForm.querySelector('[type="submit"]').disabled = false;
+      return;
+    }
+    if (main.isConnected) {
+      try {
+        await renderRoster(main);
+        main.querySelector("#accounts-search")?.focus();
+      } catch { showToast("Account created. Reload the list to see it.", "bad"); }
+    }
   });
   bindStudentReportLinks(main);
   if (admin) bindUserManagement(main, users, sections, () => renderRoster(main));

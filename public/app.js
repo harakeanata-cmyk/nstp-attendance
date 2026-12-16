@@ -3491,7 +3491,7 @@ async function renderAssignments(main) {
       : `<section class="panel"><div class="panel-head"><div><h2>${facilitator ? "Post an activity" : "Post an assignment"}</h2><p>${facilitator ? "Students in your assigned section can view this activity and submit a response." : "Students can revise until the close date; previous submissions are retained."}</p></div></div>
       <form id="assignment-form"><div class="field"><label>${facilitator ? "Activity title" : "Title"}</label><input name="title" maxlength="120" required></div><div class="field"><label>Instructions / reflection prompt</label><textarea name="instructions" maxlength="5000" required></textarea></div>
         <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date"></label><label class="field">Closes on (optional)<input name="dueDate" type="date"></label></div>
-        <div class="field"><label>${facilitator ? "Activity" : "Assignment"} attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+        <div class="field"><label>${facilitator ? "Activity" : "Assignment"} attachments (${uploadHint})</label><input name="files" type="file" multiple></div>
         <div id="assignment-error" class="form-error"></div><button class="btn btn-primary" type="submit">${facilitator ? "Post activity" : "Post assignment"}</button></form>
     </section>`
     : "";
@@ -3596,7 +3596,7 @@ async function renderExcuses(main) {
     ${student ? `<section class="panel"><div class="panel-head"><div><h2>Submit an excuse letter</h2><p>${uploadHint}. A request does not automatically change an attendance record.</p></div></div>
       <form id="excuse-form">${excuseDateField()}
         <div class="field"><label>Reason</label><textarea name="reason" maxlength="2000" required></textarea></div>
-        <div class="field"><label>Excuse letter attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required></div>
+        <div class="field"><label>Excuse letter attachments</label><input name="files" type="file" multiple required></div>
         <div id="excuse-message" class="form-error"></div><button class="btn btn-primary" type="submit">Submit for review</button>
       </form>
     </section>` : ""}
@@ -3619,7 +3619,7 @@ async function renderExcuses(main) {
       fields: `${excuseDateField(item.session_date)}
         <label class="field">Reason<textarea name="reason" maxlength="2000" required>${escapeHtml(item.reason)}</textarea></label>
         ${attachmentEditor(item.files)}
-        <label class="field">Add supporting files (${uploadHint})<input type="file" name="files" accept=".pdf,.jpg,.jpeg,.png" multiple></label>`,
+        <label class="field">Add supporting files (${uploadHint})<input type="file" name="files" multiple></label>`,
       submitLabel: "Save changes",
       async onSubmit(values, form) {
         await request(`/api/excuses/${item.id}`, { method: "PUT", body: new FormData(form) });
@@ -3663,7 +3663,7 @@ async function renderExcuses(main) {
 
 const uploadLimit = location.hostname.endsWith(".vercel.app") ? 4 : 30;
 const maxAttachments = 5;
-const uploadHint = `PDF, JPG or PNG · up to ${maxAttachments} files · ${uploadLimit === 4 ? "4 MiB total" : "10 MiB each"}`;
+const uploadHint = `Any file type · up to ${maxAttachments} files · ${uploadLimit === 4 ? "4 MiB total" : "10 MiB each, 30 MiB total"}`;
 
 async function validateUpload(body) {
   const photo = body.get("photo");
@@ -3676,11 +3676,12 @@ async function validateUpload(body) {
     const limit = photo ? 3 : 10;
     if (!file.size) throw new Error(`${file.name} is empty. Choose a different file.`);
     if (file.size > limit * 1024 * 1024) throw new Error(`${file.name} exceeds the ${limit} MiB limit.`);
-    const ext = file.name.toLowerCase().split(".").pop();
+    const ext = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase();
     const signature = { pdf: "255044462d", png: "89504e470d0a1a0a", jpg: "ffd8ff", jpeg: "ffd8ff" }[ext];
-    if (!signature || typeof signature !== "string" || (photo && ext === "pdf")) {
-      throw new Error(`Invalid file: ${file.name}. Choose ${photo ? "a JPG or PNG image" : "a PDF, JPG or PNG file"}.`);
+    if (photo && !["jpg", "jpeg", "png"].includes(ext)) {
+      throw new Error(`Invalid photo: ${file.name}. Choose a JPG or PNG image.`);
     }
+    if (typeof signature !== "string") continue;
     const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
     const header = [...bytes].map((n) => n.toString(16).padStart(2, "0")).join("");
     if (!header.startsWith(signature)) throw new Error(`${file.name} doesn't match its file type. Select the original file.`);
@@ -3772,8 +3773,14 @@ document.addEventListener("change", async (event) => {
 
 function attachmentLinks(files) {
   if (!files?.length) return "";
-  return `<div class="attachment-list">${files.map((file) => `<button type="button" class="preview-link" data-preview-file="${file.id}" data-file-name="${escapeHtml(file.name)}">
-    <span>${escapeHtml(file.name)} <small>(${formatFileSize(file.size)})</small></span> <strong>Preview</strong></button>`).join("")}</div>`;
+  return `<div class="attachment-list">${files.map((file) => {
+    const name = escapeHtml(file.name);
+    const label = `<span>${name} <small>(${formatFileSize(file.size)})</small></span>`;
+    if (!/\.(pdf|jpe?g|png|xlsx|csv)$/i.test(file.name)) {
+      return `<a class="preview-link" href="/api/files/${encodeURIComponent(file.id)}" download="${name}">${label} <strong>Download</strong></a>`;
+    }
+    return `<button type="button" class="preview-link" data-preview-file="${file.id}" data-file-name="${name}">${label} <strong>Preview</strong></button>`;
+  }).join("")}</div>`;
 }
 
 function attachmentEditor(files, revision = false) {
@@ -3800,7 +3807,7 @@ document.addEventListener("click", async (event) => {
   dialog.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); });
   dialog.addEventListener("close", () => {
     controller.abort();
-    if (download.href) URL.revokeObjectURL(download.href);
+    if (download.href.startsWith("blob:")) URL.revokeObjectURL(download.href);
     dialog.remove();
     if (trigger.isConnected) trigger.focus();
   });
@@ -3811,9 +3818,18 @@ document.addEventListener("click", async (event) => {
     if (!response.ok) throw new Error("This file is unavailable or you no longer have access.");
     const file = await response.blob();
     if (!dialog.open) return;
-    if (!["image/jpeg", "image/png", "application/pdf"].includes(file.type)) throw new Error("Unsupported preview format.");
-    download.href = URL.createObjectURL(file);
+    // Keep the original download available even when a workbook cannot be previewed.
+    download.href = response.url;
     download.classList.remove("hidden");
+    if (/\.(xlsx|csv)$/i.test(name)) {
+      await previewSpreadsheet(body, file, name);
+      return;
+    }
+    if (!["image/jpeg", "image/png", "application/pdf"].includes(file.type)) {
+      body.textContent = "Download the file to open it on your device.";
+      return;
+    }
+    download.href = URL.createObjectURL(file);
     const view = document.createElement(file.type === "application/pdf" ? "iframe" : "img");
     view.title = name;
     view.alt = name;
@@ -3824,6 +3840,33 @@ document.addEventListener("click", async (event) => {
     body.textContent = errorText(error);
   }
 });
+
+// Show worksheet values locally. Never send student files to an external viewer.
+async function previewSpreadsheet(body, file, name) {
+  const maxRows = 50;
+  const maxColumns = 20;
+  try {
+    const [sheet] = /\.csv$/i.test(name)
+      ? [{ name: "CSV", rows: parseCsvText(await file.slice(0, 256 * 1024).text()) }]
+      : await parseXlsxSheets(await file.arrayBuffer(), { maxRows, maxColumns });
+    if (!sheet.rows.length) throw new Error("Empty worksheet");
+    const rows = sheet.rows.slice(0, maxRows);
+    const width = Math.min(maxColumns, Math.max(...rows.map((row) => row.length)));
+    if (!width) throw new Error("Empty worksheet");
+    const columns = Array.from({ length: width }, (_, i) => i);
+    const cellText = (value) => {
+      const text = String(value ?? "");
+      return escapeHtml(text.length > 300 ? text.slice(0, 300) + "…" : text);
+    };
+    body.innerHTML = `<p class="subtle">${cellText(sheet.name)} · Preview of up to ${maxRows} rows and ${maxColumns} columns. Download for the full file.</p>
+      <div class="sheet-preview" tabindex="0"><table aria-label="Spreadsheet preview">
+      <thead><tr>${columns.map((i) => `<th scope="col">${columnLetter(i)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((row) => `<tr>${columns.map((i) => `<td>${cellText(row[i])}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>`;
+  } catch {
+    body.textContent = "This spreadsheet can’t be previewed. Download it to open it in your spreadsheet app.";
+  }
+}
 
 function formatFileSize(size) {
   const bytes = Number(size);
@@ -3865,7 +3908,7 @@ function showStudentAssignment(assignment, main, trigger) {
     ${canSubmit ? `<form data-submit-assignment="${assignment.id}">
       <label class="field"><span class="muted" style="font-size:11px;font-weight:700">${assignment.submission ? "Revise your response" : "Your response"}</span><textarea name="content" maxlength="10000" required placeholder="Write your response…">${escapeHtml(assignment.submission || "")}</textarea></label>
       ${attachmentEditor(assignment.submissionFiles, true)}
-      <div class="field"><label>Submission attachments (${uploadHint})</label><input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple></div>
+      <div class="field"><label>Submission attachments (${uploadHint})</label><input name="files" type="file" multiple></div>
       <div class="submission-message" role="alert"></div><button class="btn btn-primary btn-small" type="submit">${assignment.submission ? "Submit revision" : "Submit response"}</button>
     </form>` : `<p class="activity-closed-message">${unopened ? `This activity opens ${escapeHtml(displayDate(assignment.open_date))}.` : "The submission period has closed."}</p>${assignment.submission ? `<section class="activity-prior-response"><h3>Your submitted response</h3><p>${escapeHtml(assignment.submission)}</p>${attachmentLinks(assignment.submissionFiles)}</section>` : ""}`}
     ${assignment.submission ? `<button class="btn btn-secondary btn-small activity-history-button" type="button" data-student-history>Submission history</button>` : ""}
@@ -4080,7 +4123,7 @@ function bindAssignmentActions(container, items, rerender) {
         <div class="field"><label for="edit-assignment-instructions">Instructions / reflection prompt</label><textarea id="edit-assignment-instructions" name="instructions" maxlength="5000" required>${escapeHtml(item.instructions)}</textarea></div>
         <div class="field-row"><label class="field">Opens on (optional)<input name="openDate" type="date" value="${escapeHtml(item.open_date || "")}"></label><label class="field">Closes on (optional)<input name="dueDate" type="date" value="${escapeHtml(item.due_date || "")}"></label></div>
         ${attachmentEditor(item.files)}
-        <label class="field">Add attachments (${uploadHint})<input name="files" type="file" accept=".pdf,.jpg,.jpeg,.png" multiple></label>`,
+        <label class="field">Add attachments (${uploadHint})<input name="files" type="file" multiple></label>`,
       submitLabel: "Save changes",
       async onSubmit(values, form) {
         await request(`/api/assignments/${encodeURIComponent(item.id)}`, { method: "PATCH", body: new FormData(form) });
@@ -4460,7 +4503,7 @@ async function renderStudentProgramTransfer(main) {
       </div>
       <p id="transfer-category-note" class="transfer-category-note hidden" role="status"></p>
       <label class="field">Reason<textarea name="reason" id="transfer-reason" rows="3" minlength="5" maxlength="500" required placeholder="Why do you want to move to this program?"></textarea><span class="field-hint"><span id="transfer-reason-count">0</span>/500</span></label>
-      <label class="field">Supporting files (optional)<input name="files" id="transfer-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple><span class="field-hint">PDF, JPG, or PNG · up to ${maxAttachments} files, about 4 MB in total. For example a medical certificate or a parent's letter.</span></label>
+      <label class="field">Supporting files (optional)<input name="files" id="transfer-files" type="file" multiple><span class="field-hint">${uploadHint}.</span></label>
       <div id="transfer-error" class="form-error" role="alert"></div>
       <div class="transfer-actions"><button class="btn btn-primary" type="submit">${icons.transfer}<span>Send transfer request</span></button></div>
     </form>`;
@@ -4943,7 +4986,9 @@ async function parseXlsx(buffer) {
   return (await parseXlsxSheets(buffer))[0]?.rows || [];
 }
 
-async function parseXlsxSheets(buffer) {
+async function parseXlsxSheets(buffer, preview = null) {
+  // Preview only the first worksheet, with a limit on actual decompressed XML bytes.
+  let remaining = preview ? 4 * 1024 * 1024 : Infinity;
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   let end = -1;
@@ -4972,14 +5017,34 @@ async function parseXlsxSheets(buffer) {
     if (!entry) return null;
     const start = entry.localOffset + 30 + view.getUint16(entry.localOffset + 26, true) + view.getUint16(entry.localOffset + 28, true);
     const data = bytes.subarray(start, start + entry.size);
-    if (entry.method === 0) return decoder.decode(data);
+    if (entry.method === 0) {
+      remaining -= data.length;
+      if (remaining < 0) throw new Error("Preview too large");
+      return decoder.decode(data);
+    }
     if (entry.method !== 8 || typeof DecompressionStream === "undefined") {
       throw new Error("This browser cannot open Excel files. Save the file as .csv and import that instead.");
     }
     const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-    return await new Response(stream).text();
+    if (!preview) return new Response(stream).text();
+    const reader = stream.getReader();
+    const chunks = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      remaining -= value.byteLength;
+      if (remaining < 0) {
+        await reader.cancel();
+        throw new Error("Preview too large");
+      }
+      chunks.push(value);
+    }
+    return new Blob(chunks).text();
   };
-  const xml = (text) => new DOMParser().parseFromString(text, "application/xml");
+  const xml = (text) => {
+    if (/<!DOCTYPE/i.test(text)) throw new Error("Unsupported Excel XML.");
+    return new DOMParser().parseFromString(text, "application/xml");
+  };
   const workbook = await readEntry("xl/workbook.xml");
   if (!workbook) throw new Error("This is not an Excel .xlsx file. Save it as .xlsx or .csv.");
   const relations = await readEntry("xl/_rels/workbook.xml.rels");
@@ -5001,11 +5066,12 @@ async function parseXlsxSheets(buffer) {
     const letters = (reference.match(/^[A-Z]+/) || ["A"])[0];
     return [...letters].reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0) - 1;
   };
-  const readRows = (sheet) => [...xml(sheet).getElementsByTagName("row")].map((rowElement) => {
+  const readRows = (sheet) => [...xml(sheet).getElementsByTagName("row")].slice(0, preview?.maxRows).map((rowElement) => {
     const row = [];
     [...rowElement.getElementsByTagName("c")].forEach((cellElement, position) => {
       const reference = cellElement.getAttribute("r");
       const column = reference ? columnIndex(reference) : position;
+      if (column < 0 || column >= (preview?.maxColumns ?? 16384)) return;
       const type = cellElement.getAttribute("t");
       const value = cellElement.getElementsByTagName("v")[0]?.textContent ?? "";
       row[column] = type === "s" ? shared[Number(value)] ?? ""
@@ -5019,6 +5085,7 @@ async function parseXlsxSheets(buffer) {
   for (const entry of sheetEntries.length ? sheetEntries : [{ name: "Sheet 1", path: "xl/worksheets/sheet1.xml" }]) {
     const text = await readEntry(entry.path);
     if (text) sheets.push({ name: entry.name, rows: readRows(text) });
+    if (preview) break;
   }
   if (!sheets.length) throw new Error("The first worksheet could not be found in this Excel file.");
   return sheets;

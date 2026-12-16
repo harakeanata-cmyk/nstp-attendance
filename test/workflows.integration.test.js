@@ -646,6 +646,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.equal(outOfSectionReport.status, 403);
   const studentReportForbidden = await studentClient.request(`/api/users/${studentA.id}/report`);
   assert.equal(studentReportForbidden.status, 403);
+  const counts = async (client) => (await client.request("/api/navigation-counts")).data;
+  assert.deepEqual(await counts(studentClient), { submissions: 1 });
   const assignmentListForStudent = await studentClient.request("/api/assignments");
   assert.equal(assignmentListForStudent.data[0].files.length, 1);
   const assignmentFile = await studentClient.requestAsset(assignmentListForStudent.data[0].files[0].url);
@@ -796,6 +798,7 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "POST", body: firstSubmission
   });
   assert.equal(submission.status, 200, submission.data.error);
+  assert.deepEqual(await counts(studentClient), { submissions: 0 });
   const revisedSubmission = await studentClient.request(`/api/assignments/${assignment.data.id}/submissions`, {
     method: "POST", body: { content: "My reflection response." }
   });
@@ -838,6 +841,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   assert.ok(globalAssignment);
   assert.equal(sectionActivity.is_activity, 1);
   assert.equal(globalAssignment.is_activity, 0);
+  assert.deepEqual(await counts(studentClient), { submissions: 1 });
+  assert.deepEqual(await counts(studentBClient), { submissions: 1 }); // Only the global assignment.
   const studentBActivities = await studentBClient.request("/api/assignments");
   assert.ok(!studentBActivities.data.some((item) => item.id === activity.data.id));
   assert.ok(studentBActivities.data.some((item) => item.id === assignment.data.id));
@@ -868,6 +873,12 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
   excuseLetter.append("files", new Blob(["%PDF-1.4\nmedical note"], { type: "application/pdf" }), "excuse.pdf");
   const excuse = await studentClient.request("/api/excuses", { method: "POST", body: excuseLetter });
   assert.equal(excuse.status, 201, excuse.data.error);
+  await t.test("navigation counts include only actionable items in the user's scope", async () => {
+    assert.deepEqual(await counts(admin), { letters: 1, transfer: 0 });
+    assert.deepEqual(await counts(facilitatorClient), { letters: 1 });
+    assert.deepEqual(await counts(secondFacilitatorClient), { letters: 0 });
+    assert.deepEqual(await counts(studentClient), { submissions: 0 });
+  });
   const facilitatorExcuses = await facilitatorClient.request("/api/excuses");
   assert.equal(facilitatorExcuses.data.length, 1);
   const excuseFile = await facilitatorClient.requestAsset(facilitatorExcuses.data[0].files[0].url);
@@ -939,6 +950,8 @@ test("admin, facilitator, and student workflows share scoped attendance and subm
     method: "PATCH", body: { status: "approved" }
   });
   assert.equal(approvedExcuse.status, 200, approvedExcuse.data.error);
+  assert.deepEqual(await counts(facilitatorClient), { letters: 0 });
+  assert.deepEqual(await counts(admin), { letters: 0, transfer: 0 });
   const studentExcuses = await studentClient.request("/api/excuses");
   assert.equal(studentExcuses.data[0].status, "approved");
   assert.equal(studentExcuses.data[0].reviewer_name, "Test Facilitator");

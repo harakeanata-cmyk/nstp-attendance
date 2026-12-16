@@ -106,8 +106,11 @@ test("students can request a program transfer only within two weeks of enrollmen
     assert.equal((await facilitator("GET", "/api/program-transfers")).status, 403);
     assert.equal((await facilitator("PATCH", `/api/program-transfers/${first.data.id}`, { status: "approved" })).status, 403);
 
+    assert.deepEqual((await admin("GET", "/api/navigation-counts")).data, { letters: 0, transfer: 1 });
+    assert.deepEqual((await facilitator("GET", "/api/navigation-counts")).data, { letters: 0 });
     const approved = await admin("PATCH", `/api/program-transfers/${first.data.id}`, { status: "approved", note: "OK" });
     assert.equal(approved.status, 200);
+    assert.deepEqual((await admin("GET", "/api/navigation-counts")).data, { letters: 0, transfer: 0 });
     assert.equal(approved.data.program, "LTS");
     assert.equal(approved.data.categoryCleared, "Sports");
     const after = (await student("GET", "/api/program-transfers")).data;

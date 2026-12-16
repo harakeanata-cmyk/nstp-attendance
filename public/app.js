@@ -1295,14 +1295,13 @@ async function renderOverview(main) {
   ];
   const dashboardHero = heading(own ? `Welcome back, ${firstName}` : "Overview", summary || longDate(clock.date));
   main.innerHTML = `${dashboardHero}
-    <section class="session-strip" aria-label="Session shortcuts">
+    <section class="session-strip" aria-label="Session information">
       <div class="session-info">${icons.schedule}<div><strong>${escapeHtml(own ? longDate(clock.date) : (role === "admin" ? "All sections" : state.user.sectionName || "No section assigned"))}</strong>
         <span data-next-session>${escapeHtml(own ? sessionNote : "Attendance and session records")}</span></div></div>
-      <div class="session-actions">
-        <button type="button" class="btn btn-secondary" data-dashboard-view="attendance">${icons.attendance}${own ? "Show my codes" : "View roster"}</button>
+      ${!own || canScan ? `<div class="session-actions">
+        ${own ? "" : `<button type="button" class="btn btn-secondary" data-dashboard-view="attendance">${icons.attendance}View roster</button>`}
         ${canScan ? `<button type="button" class="btn btn-primary" data-dashboard-view="scanner">${icons.scanner}Open scanner</button>` : ""}
-        ${own ? `<button type="button" class="btn btn-secondary" data-dashboard-view="assignments">${icons.submissions}Assignments</button>` : ""}
-      </div>
+      </div>` : ""}
     </section>
     <div class="stats" aria-label="Dashboard summary">${stats.map((stat) => `<article class="stat-card stat-card-${stat.tone}"${stat.status ? ` data-status="${escapeHtml(stat.status)}"` : ""}><div class="stat-label">${escapeHtml(stat.label)}</div><div class="stat-value">${escapeHtml(stat.value)}</div><div class="stat-note">${escapeHtml(stat.note)}</div></article>`).join("")}</div>
     <nav class="review-links" data-review-links data-voids="${attendance.voidRequests?.length || 0}" aria-label="Pending work"></nav>

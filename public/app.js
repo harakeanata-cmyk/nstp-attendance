@@ -655,11 +655,11 @@ function portalNavigation() {
   return [
     ["overview", "Overview"],
     ["attendance", "Attendance"],
-    ...(admin ? [["schedule", "Session times"], ["roster", "User management"], ["sections", "Sections"], ["permissions", "Scanner access"]] : []),
-    ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner access"]] : []),
+    ...(admin ? [["schedule", "Session times"], ["roster", "User management"], ["sections", "Sections"], ["permissions", "Scanner permissions"]] : []),
+    ...(state.user.role === "facilitator" ? [["roster", "My section"], ["permissions", "Scanner permissions"]] : []),
     ...(state.user.role === "facilitator" && state.user.sectionId ? [["scanner", "Attendance scanner"]] : []),
     ...(state.user.role === "student" && state.user.canScan ? [["scanner", "Attendance scanner"]] : []),
-    ...(admin || state.user.role === "facilitator" ? [["programs", "Program list"]] : []),
+    ...(admin || state.user.role === "facilitator" ? [["programs", "Programs"]] : []),
     ["submissions", "Assignments"],
     ["letters", "Excuse letters"],
     ...(state.user.role === "student" ? [["transfer", "Program transfer"]] : []),
@@ -668,14 +668,11 @@ function portalNavigation() {
   ];
 }
 
-// The menu is shown in groups so related modules sit together. Only the layout changes: every module is the
-// same view it always was, opened the same way.
 const navigationGroups = [
-  ["Daily", ["overview", "attendance", "scanner", "schedule"]],
-  ["People", ["roster", "sections", "programs", "permissions"]],
-  ["Coursework", ["submissions"]],
-  ["Requests", ["letters", "transfer"]],
-  ["Records", ["audit"]]
+  ["Main", ["overview", "attendance", "scanner", "schedule"]],
+  ["Management", ["roster", "sections", "programs", "permissions"]],
+  ["Academics", ["submissions", "letters", "transfer"]],
+  ["System", ["audit"]]
 ];
 
 function groupedNavigation(nav) {
@@ -702,28 +699,71 @@ function sidebarToggleLabel() {
   return compactSidebar ? "Expand sidebar" : "Collapse sidebar";
 }
 
+// Keep the menu usable even when counts are slow or unavailable.
+let navigationCountRun = 0;
+async function refreshNavigationCounts() {
+  const user = state.user;
+  if (!user || !document.querySelector(".module-sidebar")) return;
+  const run = ++navigationCountRun;
+  let counts;
+  try {
+    counts = await request("/api/navigation-counts");
+  } catch {
+    counts = {};
+  }
+  if (run !== navigationCountRun || user !== state.user) return;
+  document.querySelectorAll("[data-badge-for]").forEach((badge) => {
+    const button = badge.closest("button");
+    const total = badge.dataset.badgeFor.split(" ").reduce((sum, key) => sum + Number(counts[key] || 0), 0);
+    const label = button.dataset.label;
+    const description = user.role === "student" ? "awaiting submission" : "awaiting review";
+    const title = total ? `${label}, ${total} ${description}` : label;
+    badge.textContent = total > 99 ? "99+" : total ? String(total) : "";
+    button.setAttribute("aria-label", title);
+    if (button.matches(".nav-item")) button.title = title;
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshNavigationCounts();
+});
+
 function navigationMarkup(nav) {
   // Admins open the scanner from Attendance, without a separate menu entry.
   const current = state.activeView === "scanner" && !nav.some(([key]) => key === "scanner")
     ? "attendance" : state.activeView;
+  const grouped = groupedNavigation(nav);
+  const badge = (keys) => `<span aria-hidden="true" class="nav-count" data-badge-for="${keys.join(" ")}"></span>`;
+  const attributes = (key, label) => `data-view="${key}" data-label="${escapeHtml(label)}"
+    aria-label="${escapeHtml(label)}"${key === current ? ` aria-current="${key === state.activeView ? "page" : "location"}"` : ""}`;
   const item = ([key, label]) => `
-    <button type="button" class="nav-item${key === current ? " active" : ""}" data-view="${key}"
-      aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${key === current ? ` aria-current="${key === state.activeView ? "page" : "location"}"` : ""}>
-      <span class="nav-icon" aria-hidden="true">${icons[key] || icons.more}</span><span class="module-label">${escapeHtml(label)}</span>
+    <button type="button" class="nav-item${key === current ? " active" : ""}" ${attributes(key, label)} title="${escapeHtml(label)}">
+      <span class="nav-icon" aria-hidden="true">${icons[key] || icons.more}</span>
+      <span class="module-label">${escapeHtml(label)}</span>${badge([key])}
     </button>`;
-  const groups = groupedNavigation(nav).map(([label, items], index) => {
+  const groups = grouped.map(([label, items], index) => {
     if (items.some(([key]) => key === current)) collapsedGroups.delete(label);
     return `<div class="module-group">
-      <button type="button" class="module-heading" data-group="${escapeHtml(label)}"
+      <button type="button" class="module-heading" data-group="${label}" data-label="${label}"
         aria-expanded="${!collapsedGroups.has(label)}" aria-controls="modules-${index}">
-        ${escapeHtml(label)}${svgIcon('<path d="m6 9 6 6 6-6"/>')}
+        ${label}${badge(items.map(([key]) => key))}${svgIcon('<path d="m6 9 6 6 6-6"/>')}
       </button>
       <div id="modules-${index}" class="module-links">${items.map(item).join("")}</div>
     </div>`;
   }).join("");
   const { primary, more } = bottomNavigation(nav);
-  const moreActive = more.some(([key]) => key === state.activeView);
-  const bottomItem = ([key, label]) => `<button type="button" class="bottom-nav-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="bottom-nav-icon" aria-hidden="true">${icons[key]}</span><span class="bottom-nav-label">${escapeHtml(shortNavLabel(key, label))}</span></button>`;
+  const moreActive = more.some(([key]) => key === current);
+  const bottomItem = ([key, label]) => `
+    <button type="button" class="bottom-nav-item${key === current ? " active" : ""}" ${attributes(key, label)}>
+      <span class="bottom-nav-icon" aria-hidden="true">${icons[key]}${badge([key])}</span>
+      <span class="bottom-nav-label">${escapeHtml(shortNavLabel(key, label))}</span>
+    </button>`;
+  const sheetItem = ([key, label]) => `
+    <button type="button" class="more-sheet-item${key === current ? " active" : ""}" ${attributes(key, label)}>
+      <span class="more-sheet-icon" aria-hidden="true">${icons[key]}</span>
+      <span>${escapeHtml(label)}</span>${badge([key])}
+      ${key === current ? `<span class="more-sheet-current">Current</span>` : ""}
+    </button>`;
   return {
     sidebar: `<nav class="module-sidebar${compactSidebar ? " is-compact" : ""}" aria-label="${escapeHtml(state.user.role)} workspace">
       <div class="sidebar-head"><span class="module-label">Modules</span>
@@ -733,10 +773,25 @@ function navigationMarkup(nav) {
       </div>
       <div class="module-list" id="module-list">${groups}</div>
     </nav>`,
-    bottom: `<nav class="bottom-nav" aria-label="Quick navigation">${primary.map(bottomItem).join("")}${more.length ? `<button type="button" class="bottom-nav-item ${moreActive ? "active" : ""}" data-more-open aria-haspopup="dialog" aria-expanded="false"><span class="bottom-nav-icon" aria-hidden="true">${icons.more}</span><span class="bottom-nav-label">${moreActive ? escapeHtml(shortNavLabel(state.activeView, (more.find(([key]) => key === state.activeView) || [])[1] || "More")) : "More"}</span></button>` : ""}</nav>
-      ${more.length ? `<div class="more-sheet" data-more-sheet hidden><div class="more-sheet-backdrop" data-more-close></div><div class="more-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title"><div class="more-sheet-handle" aria-hidden="true"></div><div class="more-sheet-head"><h2 id="more-sheet-title">All modules</h2><button type="button" class="more-sheet-close" data-more-close aria-label="Close">${icons.close}</button></div>
-        ${groupedNavigation(nav).map(([label, items]) => `<div class="more-sheet-group"><div class="more-sheet-label">${escapeHtml(label)}</div>${items.map(([key, text]) => `<button type="button" class="more-sheet-item ${key === state.activeView ? "active" : ""}" data-view="${key}"${key === state.activeView ? ' aria-current="page"' : ""}><span class="more-sheet-icon" aria-hidden="true">${icons[key]}</span><span>${escapeHtml(text)}</span>${key === state.activeView ? `<span class="more-sheet-current">Current</span>` : ""}</button>`).join("")}</div>`).join("")}
-      </div></div>` : ""}`
+    bottom: `<nav class="bottom-nav" aria-label="Quick navigation">
+      ${primary.map(bottomItem).join("")}
+      ${more.length ? `<button type="button" class="bottom-nav-item${moreActive ? " active" : ""}" data-more-open data-label="More modules" aria-haspopup="dialog" aria-expanded="false">
+        <span class="bottom-nav-icon" aria-hidden="true">${icons.more}${badge(more.map(([key]) => key))}</span>
+        <span class="bottom-nav-label">More</span>
+      </button>` : ""}
+    </nav>
+    ${more.length ? `<div class="more-sheet" data-more-sheet hidden>
+      <div class="more-sheet-backdrop" data-more-close></div>
+      <div class="more-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title">
+        <div class="more-sheet-handle" aria-hidden="true"></div>
+        <div class="more-sheet-head"><h2 id="more-sheet-title">All modules</h2>
+          <button type="button" class="more-sheet-close" data-more-close aria-label="Close">${icons.close}</button>
+        </div>
+        ${grouped.map(([label, items]) => `<div class="more-sheet-group">
+          <div class="more-sheet-label">${label}</div>${items.map(sheetItem).join("")}
+        </div>`).join("")}
+      </div>
+    </div>` : ""}`
   };
 }
 
@@ -777,23 +832,32 @@ function bindNavigationExtras() {
   const sheet = document.querySelector("[data-more-sheet]");
   const opener = document.querySelector("[data-more-open]");
   if (sheet && opener) {
+    const first = sheet.querySelector("button");
+    const last = sheet.querySelector(".more-sheet-group:last-child .more-sheet-item:last-child");
     const close = () => {
-      if (sheet.hidden) return;
       sheet.classList.remove("open");
       opener.setAttribute("aria-expanded", "false");
-      setTimeout(() => { sheet.hidden = true; }, 200);
-      document.removeEventListener("keydown", onKey);
+      setTimeout(() => { if (!sheet.classList.contains("open")) sheet.hidden = true; }, reduceMotion() ? 0 : 220);
       opener.focus();
     };
-    const onKey = (event) => { if (event.key === "Escape") close(); };
+    sheet.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+      if (event.key !== "Tab") return;
+      if (event.shiftKey && event.target === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && event.target === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
     opener.addEventListener("click", () => {
       sheet.hidden = false;
       requestAnimationFrame(() => sheet.classList.add("open"));
       opener.setAttribute("aria-expanded", "true");
-      document.addEventListener("keydown", onKey);
-      sheet.querySelector(".more-sheet-item.active, .more-sheet-item")?.focus({ preventScroll: true });
+      first.focus({ preventScroll: true });
     });
-    sheet.querySelectorAll("[data-more-close]").forEach((button) => button.addEventListener("click", close));
+    sheet.querySelectorAll("[data-more-close], [data-view]").forEach((button) => button.addEventListener("click", close));
   }
 }
 
@@ -836,8 +900,10 @@ async function renderPortal() {
     <div id="student-report-modal-root"></div>
     ${navMarkup.bottom}`;
   bindNavigationExtras();
+  refreshNavigationCounts();
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (button.dataset.view === "submissions") state.activeSubmissionTab = "assignments";
       switchView(button.dataset.view).catch((error) => {
         const result = document.getElementById("scan-result");
         if (result) {
@@ -2876,7 +2942,7 @@ async function renderAdminScannerAccess(main, loaded = null) {
   const onlyAssigned = Boolean(state.scannerAccessOnlyAssigned);
   const shown = data.sections.filter((section) => (!onlyAssigned || section.permission)
     && (!query || `${section.name} ${section.facilitators.join(" ")} ${section.permission?.name || ""} ${section.permission?.email || ""}`.toLowerCase().includes(query)));
-  main.innerHTML = `${heading("Scanner access", "See which student can scan attendance in each section, and remove that access when needed.", "People")}
+  main.innerHTML = `${heading("Scanner permissions", "See which student can scan attendance in each section, and remove that access when needed.", "Management")}
     <section class="panel">
       <div class="panel-head"><div><h2>Student scanners by section</h2><p>${withAccess.length} of ${data.sections.length} section${data.sections.length === 1 ? " has" : "s have"} a student scanner. Facilitators grant access from their own Scanner access page; each section can have one student scanner at a time.</p></div>
         <span class="badge ${withAccess.length ? "submitted" : ""}">${withAccess.length} assigned</span></div>
@@ -2926,7 +2992,7 @@ async function renderAdminScannerAccess(main, loaded = null) {
 async function renderScannerPermissions(main) {
   if (state.user.role === "admin") return renderAdminScannerAccess(main);
   const data = await request("/api/scanner-permissions");
-  main.innerHTML = `${heading("Scanner access", "Authorize one student from your section to scan classmates' QR codes and barcodes.")}
+  main.innerHTML = `${heading("Scanner permissions", "Authorize one student from your section to scan classmates' QR codes and barcodes.")}
     <section class="panel">
       ${!data.section
         ? `<div class="empty">Your facilitator account is not assigned to a section yet. Ask an admin to assign your section from the People page.</div>`
@@ -3646,6 +3712,7 @@ async function renderExcuses(main) {
         method: "PATCH",
         body: { status: button.dataset.status }
       });
+      refreshNavigationCounts();
       await renderExcuses(main);
     } catch (error) {
       const currentError = document.getElementById("excuse-message");
@@ -3944,6 +4011,7 @@ function showStudentAssignment(assignment, main, trigger) {
         body: new FormData(form)
       });
       close();
+      refreshNavigationCounts();
       await (typeof main === "function" ? main() : renderAssignments(main));
     } catch (error) {
       message.textContent = errorText(error);
@@ -4643,6 +4711,7 @@ async function renderProgramTransferReview(main) {
           const approve = values.decision === "approved";
           const result = await request(`/api/program-transfers/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { status: values.decision, remarks: values.remarks } });
           showToast(approve ? `${result.student} moved to ${result.program}.${result.categoryCleared ? ` Category ${result.categoryCleared} removed.` : ""}` : `Transfer for ${result.student} rejected.`);
+          refreshNavigationCounts();
           await renderProgramTransferReview(main);
         } catch (failure) {
           form.querySelector("[name=decision]").value = "approved";
@@ -4682,7 +4751,7 @@ async function renderPrograms(main) {
   const sectionNames = [...new Set(students.map((student) => student.section_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const sessionDay = state.sessionDate || state.today || new Date().toISOString().slice(0, 10);
   const today = !isSaturday(sessionDay) ? saturdayOnOrBefore(sessionDay) : sessionDay;
-  main.innerHTML = `${heading("Program list", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`)}
+  main.innerHTML = `${heading("Programs", admin ? "Students in the NSTP programs across all sections. Choose a section and program to view or download." : `Students in the NSTP programs in ${state.user.sectionName || "your section"}.`)}
     <section class="panel"><div class="program-filters">
       <label class="search-field" for="program-section">Section<select id="program-section" ${admin ? "" : "disabled"}>${admin
         ? `<option value="">All sections</option>${sectionNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`
@@ -5427,7 +5496,7 @@ function openStudentImport(sections, onDone) {
     <details class="import-help"><summary>Which columns does the file need?</summary>
       <p><strong>Required:</strong> Last name, First name, Email (institutional). <strong>Optional:</strong> Middle name, Suffix, Program (${programList.join(", ")}), Category (Sports, Catechism, Socio-cultural, or Working student), Section, School ID, Course (e.g. BSN), Year (1–6), Password. A category sets its own program: Catechism is LTS; Socio-cultural and Working student are CWTS. Sports is for CWTS or ROTC only.</p>
       <p>The first row must be the column names. A single <em>Name</em> column written as "Last, First Middle" also works. Students without a Password get one generated, which you can download after the import. Existing accounts (same email) are skipped, not changed.</p>
-      <p><strong>Attendance sheets</strong> downloaded from <em>Program list</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
+      <p><strong>Attendance sheets</strong> downloaded from <em>Programs</em> can be imported too, after they are filled in. Each tab is read as one section: students are matched by email or name and their course, year, and program updated; new names with an email become student accounts; the facilitator named in the heading is assigned to the section; and TIME IN / TIME OUT are recorded for the sheet date. Times already in the app are kept.</p>
     </details>
     <div class="field-row" data-import-file-row>
       <label class="field">2. Choose the filled-in file or an attendance sheet (.xlsx or .csv)<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-import-file></label>

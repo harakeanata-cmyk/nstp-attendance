@@ -481,7 +481,14 @@ const parseImportJson = express.json({ limit: "3mb" });
 app.use((req, res, next) => (["/api/users/import", "/api/attendance-sheets/import"].includes(req.path) ? parseImportJson : parseSmallJson)(req, res, next));
 app.use("/vendor", express.static(path.join(__dirname, "node_modules", "html5-qrcode")));
 
-const allowedUploads = new Map([
+// Use server-selected types. Other attachments are opaque downloads, regardless of the
+// Content-Type supplied by the uploader.
+const attachmentTypes = new Map([
+  [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  [".xls", "application/vnd.ms-excel"],
+  [".csv", "text/csv"],
+  [".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  [".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
   [".pdf", "application/pdf"],
   [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"],
@@ -493,15 +500,8 @@ const maxAttachments = 5;
 const upload = multer({
   // Attachments are kept in the database so every server instance can serve them.
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: maxAttachments },
-  fileFilter(req, file, callback) {
-    const extension = path.extname(file.originalname).toLowerCase();
-    const expectedType = allowedUploads.get(extension);
-    if (!expectedType || expectedType !== file.mimetype) {
-      return callback(new Error("Only PDF, JPG, and PNG attachments are allowed."));
-    }
-    callback(null, true);
-  }
+  defParamCharset: "utf8",
+  limits: { fileSize: 10 * 1024 * 1024, files: maxAttachments }
 });
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
@@ -558,26 +558,32 @@ function getMailTransport() {
   };
 }
 
-function uploadedFileSignatureMatches(file) {
-  const extension = path.extname(file.originalname).toLowerCase();
+function validUploadedFile(file) {
+  if (!file.buffer.length) return false;
+  // Only these three formats can be rendered as images or embedded PDFs in the portal.
+  const extension = path.extname(cleanUploadedFileName(file.originalname)).toLowerCase();
   const header = file.buffer.subarray(0, 8);
   if (extension === ".pdf") return header.subarray(0, 5).toString() === "%PDF-";
   if (extension === ".png") return header.equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   if (extension === ".jpg" || extension === ".jpeg") {
     return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
   }
-  return false;
+  return true;
 }
 
 function cleanUploadedFileName(name) {
-  return String(name).replace(/[\\/\r\n\0]/g, "_").slice(0, 180) || "attachment";
+  const clean = String(name).replace(/[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "_").trim() || "attachment";
+  if (clean.length <= 180) return clean;
+  const extension = path.extname(clean);
+  const suffix = extension.length <= 40 ? extension : "";
+  return (clean.slice(0, 180 - suffix.length) + suffix).toWellFormed();
 }
 
 class AttachmentError extends Error {}
 
 function fileIdsFromForm(value) {
   const ids = value === undefined ? [] : (Array.isArray(value) ? value : [value]).map(Number);
-  if (ids.length > 3 || ids.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+  if (ids.length > maxAttachments || ids.some((id) => !Number.isSafeInteger(id) || id < 1)) {
     throw new AttachmentError("Invalid attachment selection.");
   }
   return new Set(ids);
@@ -619,18 +625,20 @@ async function revisionFiles(req, assignmentId) {
   return files;
 }
 
-function uploadedFilesAreValid(files) {
-  return (files || []).every(uploadedFileSignatureMatches);
+function validateAttachments(files) {
+  for (const file of files || []) {
+    if (!validUploadedFile(file)) {
+      throw new AttachmentError(`${cleanUploadedFileName(file.originalname)} is empty or does not match its file type.`);
+    }
+  }
 }
 
 async function saveUploadedFiles(files, ownerUserId) {
   if (!files?.length) return [];
-  if (!uploadedFilesAreValid(files)) {
-    throw new AttachmentError("One or more attachments do not match their file type.");
-  }
+  validateAttachments(files);
   const fileIds = [];
   for (const file of files) {
-    const extension = path.extname(file.originalname).toLowerCase();
+    const extension = path.extname(cleanUploadedFileName(file.originalname)).toLowerCase();
     const result = await db.prepare(`
       INSERT INTO stored_files (owner_user_id, original_name, storage_name, mime_type, size_bytes, created_at, content)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -639,7 +647,7 @@ async function saveUploadedFiles(files, ownerUserId) {
       ownerUserId,
       cleanUploadedFileName(file.originalname),
       crypto.randomUUID(),
-      allowedUploads.get(extension),
+      attachmentTypes.get(extension) || "application/octet-stream",
       file.size,
       databaseTimestamp(),
       file.buffer
@@ -1338,7 +1346,7 @@ app.put("/api/facilitator-profile", requireAuth, upload.single("photo"), async (
   const photo = req.file;
   if (photo) {
     const extension = path.extname(photo.originalname).toLowerCase();
-    if (![".jpg", ".jpeg", ".png"].includes(extension) || !uploadedFileSignatureMatches(photo)) {
+    if (![".jpg", ".jpeg", ".png"].includes(extension) || !validUploadedFile(photo)) {
       return res.status(400).json({ error: "The profile photo must be a JPG or PNG image." });
     }
     if (photo.size > facilitatorPhotoMaxBytes) return res.status(413).json({ error: "The profile photo must be 3 MB or smaller." });
@@ -3350,7 +3358,7 @@ function programTransferRow(row) {
   };
 }
 
-// Supporting files attached to each transfer request (PDF, JPG, or PNG).
+// Supporting files attached to each transfer request.
 async function withTransferFiles(rows) {
   return Promise.all(rows.map(async (row) => ({
     ...row,
@@ -3406,9 +3414,7 @@ app.post("/api/program-transfers", requireAuth, upload.array("files", maxAttachm
   if (await db.prepare("SELECT id FROM program_transfer_requests WHERE user_id = ? AND status = 'pending'").get(student.id)) {
     return res.status(409).json({ error: "You already have a pending transfer request. Cancel it first to make a new one." });
   }
-  if (!uploadedFilesAreValid(req.files)) {
-    return res.status(400).json({ error: "One or more attachments do not match their file type." });
-  }
+  validateAttachments(req.files);
   try {
     const result = await db.prepare(`
       INSERT INTO program_transfer_requests (user_id, from_program, to_program, reason, status, created_at)
@@ -3868,9 +3874,7 @@ app.post("/api/assignments", requireAuth, upload.array("files", maxAttachments),
       (openDate && dueDate && openDate > dueDate)) {
     return res.status(400).json({ error: "Enter a title and instructions, and a valid open-to-due date range." });
   }
-  if (!uploadedFilesAreValid(req.files)) {
-    return res.status(400).json({ error: "One or more attachments do not match their file type." });
-  }
+  validateAttachments(req.files);
   const result = await db.prepare(`
     INSERT INTO assignments (title, instructions, open_date, due_date, section_id, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -4092,9 +4096,7 @@ app.post("/api/assignments/:id/submissions", upload.array("files", maxAttachment
   if (assignment.section_id && assignment.section_id !== req.user.sectionId) {
     return res.status(404).json({ error: "Assignment not found." });
   }
-  if (!uploadedFilesAreValid(req.files)) {
-    return res.status(400).json({ error: "One or more attachments do not match their file type." });
-  }
+  validateAttachments(req.files);
   if (assignment.open_date && today < assignment.open_date) {
     return res.status(400).json({ error: "This assignment is not open yet." });
   }
@@ -4242,6 +4244,8 @@ app.get("/api/files/:id", requireAuth, async (req, res) => {
   if (!canAccessAssignment && !canAccessSubmission && !canAccessExcuse && !canAccessTransfer && !canAccessProfilePhoto) {
     return res.status(403).json({ error: "You cannot access this attachment." });
   }
+  res.set("X-Content-Type-Options", "nosniff");
+  if (!canAccessProfilePhoto) res.set("Content-Security-Policy", "default-src 'none'; sandbox");
   if (file.content) {
     if (canAccessProfilePhoto) return res.type(file.mime_type).send(file.content);
     res.attachment(file.original_name);
@@ -4304,7 +4308,7 @@ app.post("/api/excuses", upload.array("files", maxAttachments), async (req, res)
   const dateError = await excuseDateError(sessionDate);
   if (dateError) return res.status(400).json({ error: dateError });
   if (!reason || reason.length > 2000 || !req.files?.length) {
-    return res.status(400).json({ error: `Enter a reason for a current or past date and attach 1–${maxAttachments} PDF, JPG, or PNG files (10 MiB each maximum).` });
+    return res.status(400).json({ error: `Enter a reason for a current or past date and attach 1–${maxAttachments} files (10 MiB each maximum).` });
   }
   const existing = await db.prepare(`
     SELECT id FROM excuse_requests
@@ -4313,9 +4317,7 @@ app.post("/api/excuses", upload.array("files", maxAttachments), async (req, res)
   if (existing) {
     return res.status(409).json({ error: "An excuse letter for this date is already pending or marked excused." });
   }
-  if (!uploadedFilesAreValid(req.files)) {
-    return res.status(400).json({ error: "One or more attachments do not match their file type." });
-  }
+  validateAttachments(req.files);
   const result = await db.transaction(async () => {
     const result = await db.prepare(`
       INSERT INTO excuse_requests (user_id, session_date, reason, status, created_at)
@@ -4406,9 +4408,6 @@ app.use((error, req, res, next) => {
         ? "Attachments must be 10 MiB or smaller."
         : `You can attach up to ${maxAttachments} files per upload.`
     });
-  }
-  if (error.message === "Only PDF, JPG, and PNG attachments are allowed.") {
-    return res.status(400).json({ error: error.message });
   }
   res.status(500).json({ error: "An unexpected server error occurred." });
 });

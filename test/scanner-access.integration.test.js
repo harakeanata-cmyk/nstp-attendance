@@ -137,3 +137,60 @@ test("admins see and remove each section's student scanner; uploads take up to 5
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("a section has one primary and at most one distinct substitute", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nstp-staff-"));
+  const app = await startApp(dataDir, "2026-12-15T02:00:00Z");
+  try {
+    const setup = client(app.baseUrl);
+    const password = "Password123!";
+    await setup("POST", "/api/setup", { email: "admin@school.edu", firstName: "Test", lastName: "Admin", password });
+    const admin = await signIn(app.baseUrl, "admin@school.edu");
+    await admin("POST", "/api/sections", { name: "Section A" });
+    const sectionId = (await admin("GET", "/api/sections")).data.find((section) => section.name === "Section A").id;
+    const create = (firstName, params = {}) => admin("POST", "/api/users", {
+      firstName, lastName: "Test", email: `${firstName.toLowerCase()}@school.edu`, password, role: "facilitator", sectionId, ...params
+    });
+    assert.equal((await create("Ben", { facilitatorSlot: "substitute" })).status, 409);
+    const primaryId = (await create("Ana")).data.id;
+    assert.equal((await create("Ben")).status, 409);
+    const substituteId = (await create("Ben", { facilitatorSlot: "substitute" })).data.id;
+    assert.equal((await create("Cara", { facilitatorSlot: "substitute" })).status, 409);
+    const third = (await create("Cara", { sectionId: null })).data.id;
+    const studentId = (await create("Dana", { role: "student", program: "CWTS" })).data.id;
+    const sub = await signIn(app.baseUrl, "ben@school.edu");
+    const student = await signIn(app.baseUrl, "dana@school.edu");
+    const profiles = async () => (await student("GET", "/api/facilitator-profiles")).data.facilitators.map((p) => [p.id, p.facilitatorSlot]);
+    const expected = [[primaryId, "primary"], [substituteId, "substitute"]];
+    assert.deepEqual(await profiles(), expected);
+    const url = `/api/sections/${sectionId}/facilitators`;
+    const pair = { primaryId, substituteId, expected };
+    assert.equal((await sub("PUT", url, pair)).status, 403);
+    assert.equal((await admin("PUT", url, { ...pair, substituteId: primaryId })).status, 400);
+    assert.equal((await admin("PUT", url, { ...pair, primaryId: null })).status, 400);
+    assert.equal((await admin("PUT", url, { ...pair, substituteId: studentId })).status, 409);
+    assert.equal((await admin("PATCH", `/api/users/${third}`, { sectionId })).status, 409);
+    assert.equal((await admin("PATCH", `/api/users/${third}/section`, { sectionId, facilitatorSlot: "substitute" })).status, 409);
+    assert.equal((await admin("DELETE", `/api/users/${primaryId}`)).status, 409);
+    assert.equal((await admin("PATCH", `/api/users/${primaryId}/section`, { sectionId: null })).status, 409);
+    const imported = await admin("POST", "/api/attendance-sheets/import", {
+      sheets: [{ section: "Section A", facilitators: ["Cara Test"], rows: [] }]
+    });
+    assert.equal(imported.data.sheets[0].facilitator.items[0].status, "problem");
+    assert.deepEqual(await profiles(), expected);
+    assert.equal((await sub("POST", "/api/scanner-permissions", { studentId })).status, 201);
+    assert.equal((await admin("PUT", url, { expected, primaryId: substituteId, substituteId: primaryId })).status, 200);
+    assert.deepEqual(await profiles(), [[substituteId, "primary"], [primaryId, "substitute"]]);
+    assert.equal((await admin("PUT", url, pair)).status, 409);
+    assert.equal((await admin("PUT", url, {
+      expected: [[primaryId, "substitute"], [substituteId, "primary"]], primaryId, substituteId: null
+    })).status, 200);
+    assert.deepEqual(await profiles(), [[primaryId, "primary"]]);
+    const sections = (await admin("GET", "/api/scanner-permissions/all")).data.sections;
+    assert.equal(sections.find((section) => section.id === sectionId).permission, null);
+    assert.deepEqual((await sub("GET", "/api/users")).data, []);
+  } finally {
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

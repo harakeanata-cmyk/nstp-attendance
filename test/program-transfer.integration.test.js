@@ -100,7 +100,7 @@ test("students can request a program transfer only within two weeks of enrollmen
 
     // Only admins review transfers; facilitators cannot see or review them.
     assert.equal((await admin("POST", "/api/users", {
-      lastName: "Reyes", firstName: "Fe", email: "fe@school.edu", password: "Password123!", role: "facilitator", sectionId
+      lastName: "Reyes", firstName: "Fe", email: "fe@school.edu", password: "Password123!", role: "facilitator", facilitatorSlot: "substitute", sectionId
     })).status, 201);
     const facilitator = await signIn(app.baseUrl, "fe@school.edu");
     assert.equal((await facilitator("GET", "/api/program-transfers")).status, 403);

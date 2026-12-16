@@ -2860,6 +2860,11 @@ app.get("/api/session-calendar", requireAuth, async (req, res) => {
       holiday
     };
   };
+  const day = date ? describe(date) : null;
+  if (day?.session && req.user.role === "student") {
+    day.program = req.user.program || "CWTS";
+    day.schedule = await getSessionSchedule(date, day.program);
+  }
   res.json({
     semester,
     schoolYear,
@@ -2867,7 +2872,7 @@ app.get("/api/session-calendar", requireAuth, async (req, res) => {
     startDate,
     endDate,
     today,
-    ...(date ? { day: describe(date) } : {}),
+    ...(day ? { day } : {}),
     saturdays: saturdaysBetween(startDate, endDate).map(describe)
   });
 });
@@ -4281,14 +4286,24 @@ app.get("/api/excuses", requireAuth, async (req, res) => {
   }))));
 });
 
+// Recheck the calendar on each write in case a session changed while the form was open.
+async function excuseDateError(date) {
+  if (!isValidDateString(date) || date > sessionDateAndClock().date || !isSaturdayDate(date)) {
+    return "Choose a Saturday session on or before today.";
+  }
+  const off = (await loadSessionCalendar()).info(date);
+  return off ? `No session on ${date} (${off.reason}). Choose another Saturday.` : null;
+}
+
 app.post("/api/excuses", upload.array("files", maxAttachments), async (req, res) => {
   if (req.user.role !== "student") {
     return res.status(403).json({ error: "Only students may submit excuse letters." });
   }
   const sessionDate = req.body?.sessionDate;
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
-  if (!isValidDateString(sessionDate) || sessionDate > sessionDateAndClock().date ||
-      reason.length < 1 || reason.length > 2000 || !req.files?.length) {
+  const dateError = await excuseDateError(sessionDate);
+  if (dateError) return res.status(400).json({ error: dateError });
+  if (!reason || reason.length > 2000 || !req.files?.length) {
     return res.status(400).json({ error: `Enter a reason for a current or past date and attach 1–${maxAttachments} PDF, JPG, or PNG files (10 MiB each maximum).` });
   }
   const existing = await db.prepare(`
@@ -4323,7 +4338,9 @@ app.put("/api/excuses/:id", requireAuth, upload.array("files", maxAttachments), 
   const id = Number(req.params.id);
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
   const date = req.body?.sessionDate;
-  if (!Number.isSafeInteger(id) || !isValidDateString(date) || date > sessionDateAndClock().date || !reason || reason.length > 2000) {
+  const dateError = await excuseDateError(date);
+  if (dateError) return res.status(400).json({ error: dateError });
+  if (!Number.isSafeInteger(id) || !reason || reason.length > 2000) {
     return res.status(400).json({ error: "Enter a reason and a current or past attendance date." });
   }
   const updated = await db.transaction(async () => {

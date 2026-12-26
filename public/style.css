@@ -2378,3 +2378,109 @@ dialog.camera-panel.scan-focus[open] {
   .scan-focus .panel-head { grid-column: 2; }
   .scan-focus :is(.panel-head, .scan-options, .scan-result, .scanner-clock) { margin: 0; }
 }
+
+/* Visual refinement: keep every control and field in its current workflow. */
+:root {
+  --muted: #4c625c;
+  --text-faint: #5c736c;
+  --card-shadow: 0 1px 2px #103a3008, 0 10px 30px #103a3009;
+}
+:root[data-theme="dark"] {
+  --muted: #afc0b8;
+  --text-faint: #9aaba2;
+  --card-shadow: 0 1px 2px #0000004d, 0 10px 30px #00000029;
+}
+body { line-height: 1.5; }
+.layout { padding-top: 30px; }
+.page-heading, .dashboard-hero { margin-bottom: 24px; }
+.page-heading p, .dashboard-hero p { max-width: 68ch; }
+.panel, .assignment-card, .chart-card {
+  border-radius: 14px;
+  box-shadow: var(--card-shadow);
+}
+.panel { margin-bottom: 20px; }
+.panel-head h2, .panel h2 { line-height: 1.25; }
+.panel-head p { line-height: 1.55; }
+.main-content .btn { border-radius: 9px; }
+.main-content .field :is(input, select, textarea), .main-content .date-input { border-radius: 9px; }
+.main-content .field :is(input, select, textarea):focus-visible,
+.main-content .date-input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.stats {
+  gap: 10px;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.stat-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--card-shadow);
+}
+.stat-note { max-width: 27ch; }
+.attendance-pass { overflow: hidden; }
+.attendance-pass .code-card .btn { font-weight: 700; }
+.scanner-box { border: 1px solid var(--line); }
+.scan-result { border: 1px solid var(--line-soft); }
+.scan-result.good { border-color: var(--line-strong); }
+.scan-result.bad { border-color: var(--red-line); }
+
+@media (max-width: 850px) {
+  .layout { padding-top: 22px; }
+  .bottom-nav { border-top-color: var(--line-strong); }
+}
+
+@media (max-width: 640px) {
+  .page-heading, .dashboard-hero { margin-bottom: 18px; }
+  .panel { padding: 17px; margin-bottom: 14px; }
+  .stats { gap: 8px; margin-bottom: 14px; }
+  .stat-card { padding: 13px; }
+  .stat-value { margin-top: 6px; }
+
+  /* A readable two-column record keeps all attendance values visible. */
+  .attendance-roster .table-wrap tbody tr,
+  #semester-report .table-wrap tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 14px;
+    padding: 10px 14px;
+    border-radius: 12px;
+  }
+  .attendance-roster .table-wrap tbody tr td,
+  #semester-report .table-wrap tbody tr td {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 3px;
+    padding: 9px 0;
+    text-align: left;
+  }
+  .attendance-roster .table-wrap tbody td::before,
+  #semester-report .table-wrap tbody td::before {
+    max-width: 100%;
+    font-size: 11px;
+    line-height: 1.25;
+  }
+  .attendance-roster .table-wrap tbody td:first-child,
+  #semester-report .table-wrap tbody td:first-child,
+  .attendance-roster .table-wrap tbody td[data-label="Email / username"],
+  .attendance-roster .table-wrap tbody td[data-label="Action"],
+  #semester-report .table-wrap tbody td[data-label="Email / username"] {
+    grid-column: 1 / -1;
+  }
+  .attendance-roster .table-wrap tbody td:first-child,
+  #semester-report .table-wrap tbody td:first-child { font-weight: 700; }
+  .attendance-roster .table-wrap tbody td:last-child,
+  #semester-report .table-wrap tbody td:last-child { border-bottom: 0; }
+
+  /* The idle camera preview takes less room; an active video keeps its scan area. */
+  .camera-panel .scanner-box:has(#qr-reader:empty),
+  .camera-panel .scanner-box:has(#qr-reader:empty) #qr-reader {
+    min-height: 216px;
+  }
+  .camera-panel .scanner-box:has(#qr-reader:empty) .scan-target { width: min(62%, 168px); }
+  .attendance-pass .code-card img:not(.barcode-image) { width: min(100%, 196px); }
+  .attendance-pass .code-card img.barcode-image { min-height: 70px; }
+}

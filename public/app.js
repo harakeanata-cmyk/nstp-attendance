@@ -546,7 +546,7 @@ function renderPasswordSetup(token) {
 
 function renderLogin() {
   collapsedGroups.clear();
-  compactSidebar = false;
+  sidebarPreferences.clear();
   state.user = null;
   state.reviewCounts = null;
   state.csrfToken = "";
@@ -712,10 +712,24 @@ function bottomNavigation(nav) {
 }
 
 const collapsedGroups = new Set();
-let compactSidebar = false;
+// Keep the user's choice for each layout when resizing or rotating a device.
+const narrowWorkspace = matchMedia("(max-width: 1100px)");
+const bottomNavigationWidth = matchMedia("(max-width: 850px)");
+const sidebarPreferences = new Map();
+function compactSidebar() {
+  return sidebarPreferences.get(narrowWorkspace.matches) ?? narrowWorkspace.matches;
+}
+narrowWorkspace.addEventListener("change", () => {
+  document.querySelector(".module-sidebar")?.dispatchEvent(new Event("layoutchange"));
+});
+bottomNavigationWidth.addEventListener("change", () => {
+  if (bottomNavigationWidth.matches) return;
+  document.querySelector(".more-sheet.open .more-sheet-close")?.click();
+  document.querySelector(".module-sidebar")?.dispatchEvent(new Event("layoutchange"));
+});
 
 function sidebarToggleLabel() {
-  return compactSidebar ? "Expand sidebar" : "Collapse sidebar";
+  return compactSidebar() ? "Expand sidebar" : "Collapse sidebar";
 }
 
 // Keep the menu usable even when counts are slow or unavailable.
@@ -786,9 +800,9 @@ function navigationMarkup(nav) {
       ${key === current ? `<span class="more-sheet-current">Current</span>` : ""}
     </button>`;
   return {
-    sidebar: `<nav class="module-sidebar${compactSidebar ? " is-compact" : ""}" aria-label="${escapeHtml(state.user.role)} workspace">
+    sidebar: `<nav class="module-sidebar${compactSidebar() ? " is-compact" : ""}" aria-label="${escapeHtml(state.user.role)} workspace">
       <div class="sidebar-head"><span class="module-label">Modules</span>
-        <button type="button" class="sidebar-toggle" aria-label="${sidebarToggleLabel()}" title="${sidebarToggleLabel()}" aria-expanded="${!compactSidebar}" aria-controls="module-list">
+        <button type="button" class="sidebar-toggle" aria-label="${sidebarToggleLabel()}" title="${sidebarToggleLabel()}" aria-expanded="${!compactSidebar()}" aria-controls="module-list">
           ${svgIcon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path class="sidebar-arrow" d="m16 9-3 3 3 3"/>')}
         </button>
       </div>
@@ -840,13 +854,19 @@ function bindNavigationExtras() {
   list.querySelectorAll(".module-heading").forEach((heading) => {
     heading.addEventListener("click", () => setExpanded(heading, collapsedGroups.has(heading.dataset.group)));
   });
-  toggle.addEventListener("click", () => {
-    compactSidebar = sidebar.classList.toggle("is-compact");
+  const updateSidebar = () => {
+    const compact = compactSidebar();
+    sidebar.classList.toggle("is-compact", compact);
     toggle.title = sidebarToggleLabel();
     toggle.setAttribute("aria-label", toggle.title);
-    toggle.setAttribute("aria-expanded", String(!compactSidebar));
-    if (!compactSidebar && active) setExpanded(active.closest(".module-group").querySelector(".module-heading"), true);
+    toggle.setAttribute("aria-expanded", String(!compact));
+    if (!compact && active) setExpanded(active.closest(".module-group").querySelector(".module-heading"), true);
     revealActive();
+  };
+  sidebar.addEventListener("layoutchange", updateSidebar);
+  toggle.addEventListener("click", () => {
+    sidebarPreferences.set(narrowWorkspace.matches, !compactSidebar());
+    updateSidebar();
   });
   revealActive();
 

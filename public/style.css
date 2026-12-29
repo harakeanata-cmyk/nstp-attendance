@@ -28,7 +28,7 @@
   --amber-light: #fbf1dd;
   --red: #a63e36;
   --red-light: #fae9e7;
-  --content-max: 1360px;
+  --content-max: clamp(1680px, 78vw, 2400px);
   --on-accent: #fff;
   --hover: #ebefec;
   --hover-soft: #f3f6f3;
@@ -293,8 +293,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .submission-history-list { max-height: 55vh; overflow-y: auto; margin: 16px 0; }
 .submission-history-list .panel { margin-bottom: 10px; }
 .submission-history-list p { margin: 10px 0; color: var(--ink); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.session-schedule-form { padding-top: 14px; border-top: 1px solid var(--line); }
-.session-schedule-form h3 { margin: 0 0 12px; font-size: 13px; }
 .assignment-card form { margin-top: 14px; }
 .assignment-card textarea { width: 100%; min-height: 95px; margin-bottom: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 11px; resize: vertical; }
 .scanner-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(250px, .9fr); gap: 16px; }
@@ -374,14 +372,14 @@ tbody tr:last-child td { border-bottom: 0; }
 .scan-result { margin-top: 12px; padding: 11px 12px; border-radius: 8px; color: var(--muted); background: var(--surface-soft); font-size: 13px; line-height: 1.5; }
 .scan-result.good { color: var(--green-dark); background: var(--green-light); }
 .scan-result.bad { color: var(--red); background: var(--red-light); }
-.section-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 238px), 1fr)); gap: 10px; }
-.section-card { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.section-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 268px), 1fr)); gap: 10px; }
+.section-card { min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .section-card-summary { display: block; width: 100%; padding: 0; border: 0; color: var(--ink); background: transparent; text-align: left; cursor: pointer; }
 .section-card-summary:hover strong { color: var(--green-dark); }
 .section-card-summary:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .section-card strong { display: block; font-size: 14px; }
 .section-card span { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
-.section-facilitator-list { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.section-facilitator-list { flex: 1; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .section-facilitator-list strong { font-size: 12px; }
 .section-facilitator-list span { line-height: 1.5; overflow-wrap: anywhere; }
 [data-section-facilitator] { width: 100%; margin-top: 14px; }
@@ -1351,7 +1349,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
     min-width: 0;
     max-width: none;
     margin: 0;
-    padding-inline: clamp(16px, 1.8vw, 28px);
+    padding-inline: clamp(16px, 1.8vw, 44px);
     container: workspace / inline-size;
   }
   .module-sidebar {
@@ -1360,7 +1358,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
     position: sticky;
     top: 69px;
     align-self: start;
-    width: clamp(238px, 18vw, 256px);
+    width: clamp(230px, 16.5vw, 288px);
     height: calc(100dvh - 69px);
     background: var(--paper);
     border-right: 1px solid var(--line);
@@ -1408,7 +1406,7 @@ a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px soli
   .module-group:has(.active) .module-heading[aria-expanded="false"] { color: var(--green-dark); background: var(--green-light); }
   .module-links { display: grid; gap: 2px; }
   .module-sidebar:not(.is-compact) .module-heading[aria-expanded="false"] + .module-links { display: none; }
-  .module-sidebar.is-compact { width: 70px; }
+  .module-sidebar.is-compact { width: 72px; }
   .is-compact .sidebar-head { justify-content: center; padding-inline: 0; }
   .is-compact .sidebar-arrow { transform-origin: 14.5px 12px; transform: rotate(180deg); }
   .is-compact .module-label, .is-compact .module-heading { display: none; }
@@ -1746,7 +1744,7 @@ a.facilitator-email { color: var(--green); font-size: 13px; overflow-wrap: anywh
   .page-heading { gap: 12px; margin-bottom: 18px; }
   .panel-head { gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
   .table-wrap tr { border-radius: var(--radius-control); }
-  .table-wrap td:first-child:not([colspan]) { background: var(--surface-soft); margin-inline: -12px; padding: 10px 12px; width: calc(100% + 24px); margin-top: -6px; border-radius: 9px 9px 0 0; }
+  .table-wrap td:first-child:not([colspan]) { background: var(--surface-soft); margin-inline: -12px; padding: 10px 12px; width: auto; margin-top: -6px; border-radius: 9px 9px 0 0; }
   .table-wrap td > :is(.row-actions, .person, .student-profile-link) { min-width: 0; overflow-wrap: anywhere; }
   .table-wrap .row-actions { justify-content: flex-end; }
   .table-wrap td::before { letter-spacing: 0; text-transform: none; font-size: 12px; }
@@ -2483,4 +2481,148 @@ body { line-height: 1.5; }
   .camera-panel .scanner-box:has(#qr-reader:empty) .scan-target { width: min(62%, 168px); }
   .attendance-pass .code-card img:not(.barcode-image) { width: min(100%, 196px); }
   .attendance-pass .code-card img.barcode-image { min-height: 70px; }
+}
+
+/* Scale text and controls with the usable width, with a ceiling for ultrawide displays. */
+@media (min-width: 1500px) {
+  :root {
+    --text-body: clamp(14px, calc(8px + .4vw), 18px);
+    --text-small: calc(var(--text-body) - 1px);
+    --space-6: clamp(24px, 1.45vw, 34px);
+  }
+  .page-heading h1 { font-size: clamp(32px, 1.9vw, 42px); }
+  .panel:not(.void-summary) h2, .sidebar-head { font-size: calc(var(--text-body) + 5px); }
+  .workspace :is(.page-heading p, .nav-item, .date-input, .field input, .field select, .field textarea,
+    .roster-filters input, .roster-filters select, .section-card-summary strong, .chart-title strong) {
+    font-size: var(--text-body);
+  }
+  .workspace :is(.btn, .stat-note, .badge, .school-year-bar select, .school-year-bar label, .session-info span,
+    .field, .section-card span, .section-facilitator-list strong, .chart-title span, .donut-legend li, .directory-sub,
+    .accounts-tools input, .accounts-tools select, .analytics-actions select, .account-pages, .roster-filters [role=status]) {
+    font-size: var(--text-small);
+  }
+  .module-heading { font-size: calc(var(--text-body) - 3px); }
+  .session-info strong, .brand-title { font-size: calc(var(--text-body) + 3px); }
+  .account-name { font-size: var(--text-body); }
+  .module-sidebar .nav-item { gap: 12px; }
+  .stats { gap: clamp(12px, .9vw, 22px); }
+  .stat-value { font-size: clamp(30px, 1.75vw, 38px); }
+  .stat-card, .kpi, .chart-card { padding-inline: var(--space-6); }
+  .section-grid { gap: 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); }
+  .section-card { padding: 20px; }
+  .main-content .btn-small { min-height: 38px; padding-inline: 14px; }
+}
+@media (min-width: 1500px) and (min-height: 900px) {
+  .module-sidebar .nav-item { min-height: clamp(44px, 4.45vh, 54px); }
+  .module-links { gap: 4px; }
+  .module-group + .module-group { margin-top: 12px; padding-top: 10px; }
+  .sidebar-head { padding-block: 18px 14px; }
+}
+@media (min-width: 1800px) and (min-height: 950px) {
+  .signin-wrap .auth-card {
+    width: clamp(510px, 29vw, 660px);
+    --card-pad: clamp(44px, 2.5vw, 60px);
+  }
+  .auth-card .signin-head h1 { font-size: clamp(51px, 3vw, 66px); }
+  .signin-sub, #login-form input, #login-form .btn { font-size: calc(var(--text-body) + 1px); }
+  #login-form label, #login-form input::placeholder, .demo-buttons button, .demo-login strong,
+  .signin-wrap .auth-foot { font-size: var(--text-body); }
+  #login-form input, #login-form .btn { min-height: clamp(54px, 5vh, 66px); }
+  .demo-buttons button { min-height: clamp(88px, 8.6vh, 112px); }
+}
+@media (min-width: 861px) and (max-height: 740px) {
+  .signin-campus { gap: 28px; padding-block: 26px; }
+  .demo-buttons button { min-height: 68px; padding-block: 6px; }
+  #login-form .field { margin-bottom: 12px; }
+  .signin-sub { margin-top: 8px; }
+}
+@media (min-width: 851px) and (max-height: 800px) {
+  .workspace .layout { padding-top: 18px; }
+  .page-heading, .panel, .session-strip, .stats { margin-bottom: 16px; }
+  .stat-card { padding-block: 12px; }
+  .panel { padding-block: 16px; }
+  .panel-head { margin-bottom: 12px; }
+}
+@media (pointer: coarse) and (min-width: 851px) {
+  .module-sidebar :is(.nav-item, .module-heading, .sidebar-toggle) { min-height: 44px; }
+  .sidebar-toggle { min-width: 44px; }
+}
+#schedule-forms {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 16px;
+  margin-top: 18px;
+}
+.session-schedule-form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(14px, 1.2vw, 22px);
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  border-radius: 12px;
+}
+.session-schedule-form h3 { margin: 0 0 12px; font-size: var(--text-body); overflow-wrap: anywhere; }
+.session-schedule-form .field, .session-schedule-form input { min-width: 0; max-width: 100%; }
+.session-schedule-form .schedule-message { flex: 1; }
+.session-schedule-form .btn { align-self: flex-start; }
+.section-grid:has(> :only-child) { max-width: 460px; }
+.section-grid:has(> :nth-child(2):last-child) { max-width: 940px; }
+
+/* Tables respond to their panel, including when the sidebar opens beside them. */
+@media (min-width: 641px) {
+  .main-content .table-wrap:not(#accounts-table-wrap) { container: records / inline-size; }
+  .main-content .table-wrap :is(td, th) { white-space: normal; overflow-wrap: anywhere; }
+  .main-content .table-wrap th { overflow-wrap: normal; }
+  .main-content .table-wrap .row-actions { flex-wrap: wrap; }
+  .main-content .table-wrap :is(button, .person, .cell-sub, .badge) {
+    max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  }
+  @container records (max-width: 875px) {
+    table:has(th:nth-child(6)), table:has(th:nth-child(6)) tbody {
+      display: block;
+      width: 100%;
+    }
+    table:has(th:nth-child(6)) thead {
+      position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+    }
+    table:has(th:nth-child(6)) tbody tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px 16px;
+      margin-bottom: 12px;
+      padding: 14px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    .table-wrap table:has(th:nth-child(6)) tbody tr:not(.program-group-row) > td {
+      display: flex; flex-direction: column; align-items: flex-start;
+      gap: 3px; min-width: 0; max-width: none; border: 0; padding: 0; text-align: left;
+      background: transparent;
+    }
+    .table-wrap table:has(th:nth-child(6)) tbody tr:nth-child(even):not(.program-group-row) > td { background: transparent; }
+    table:has(th:nth-child(6)) tbody tr:not(.program-group-row) td:not([colspan])::before {
+      content: attr(data-label); font-size: 12px; font-weight: 600; color: var(--muted);
+    }
+    table:has(th:nth-child(6)) td:is([data-label="Email / username"], [data-label="Email"], [data-label="Student"], [data-label="Name"]) {
+      grid-column: span 2;
+    }
+    table:has(th:nth-child(6)) td[colspan], table:has(th:nth-child(6)) td[data-label="Action"] { grid-column: 1 / -1; }
+    .table-wrap table:has(th:nth-child(6)) tr.program-group-row { background: var(--surface-soft); }
+  }
+  @container records (min-width: 670px) and (max-width: 875px) {
+    table:has(th:nth-child(6)) tbody tr { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @container records (max-width: 480px) {
+    table:has(th:nth-child(6)) tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+}
+@media (max-width: 640px) {
+  .main-content .table-wrap td, .main-content .table-wrap td > * { min-width: 0; overflow-wrap: anywhere; }
+  .main-content .table-wrap .badge { white-space: normal; }
+  :is(.attendance-roster, #semester-report) .table-wrap tbody tr td:first-child {
+    width: auto; margin: -10px -14px 0; padding: 12px 14px;
+  }
+  .main-content .table-wrap td:has(.row-actions) { flex-wrap: wrap; }
+  .session-schedule-form .btn { width: 100%; }
 }
